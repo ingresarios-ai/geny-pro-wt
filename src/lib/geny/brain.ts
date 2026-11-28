@@ -240,7 +240,8 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
     content: userParts.length > 0 ? userParts : effectiveUserText,
   });
 
-  // 4. Invocar el motor seleccionado (Gemini con cascada automática anti-caídas 429/503, o Claude con Prompt Caching)
+  // 4. Invocar el motor seleccionado (Gemini con cascada automática + respaldo cruzado a Claude si hay llave configurada)
+  let effectiveProvider: "gemini" | "claude" = provider;
   let modelId =
     provider === "claude" ? settings.claude_model : settings.gemini_model;
 
@@ -296,7 +297,39 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
         break;
       } catch (err) {
         lastErr = err;
-        console.warn(`[GENY BRAIN FAILOVER] ${candidate} falló, probando siguiente modelo...`);
+        console.warn(
+          `[GENY BRAIN FAILOVER] ${candidate} falló, probando siguiente modelo...`
+        );
+      }
+    }
+
+    // Respaldo automático a Anthropic Claude si Google Gemini falla (ej. saldo agotado 402) y ANTHROPIC_API_KEY está configurada
+    if (
+      !aiResult &&
+      Boolean(process.env.ANTHROPIC_API_KEY) &&
+      !(inputType === "audio" && effectiveUserText === "[Nota de voz del alumno]")
+    ) {
+      try {
+        effectiveProvider = "claude";
+        modelId = settings.claude_model || "claude-sonnet-4-5";
+        aiResult = await generateText({
+          model: anthropic(modelId),
+          messages: [
+            {
+              role: "system",
+              content: fullSystemPrompt,
+              providerOptions: {
+                anthropic: { cacheControl: { type: "ephemeral" } },
+              },
+            },
+            ...messages,
+          ],
+          maxTokens: 1200,
+          temperature: 0.45,
+        });
+        lastErr = null;
+      } catch (claudeErr) {
+        console.error("[GENY CLAUDE CROSS-FAILOVER ERROR]", claudeErr);
       }
     }
 
@@ -331,7 +364,7 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
     | undefined;
 
   const thoughtsTokens =
-    provider === "gemini"
+    effectiveProvider === "gemini"
       ? (googleUsage?.thoughtsTokenCount ??
         (modelId.includes("lite") ? 0 : 256))
       : 0;
@@ -339,7 +372,7 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
   const cacheWriteTokens = anthropicMeta?.cacheCreationInputTokens ?? 0;
 
   const estimatedCostUsd = calculateMessageCostUsd({
-    provider,
+    provider: effectiveProvider,
     modelId,
     inputType,
     tokensIn,
@@ -358,7 +391,7 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
       input_type: inputType,
       user_message: effectiveUserText,
       assistant_response: replyText,
-      provider_used: provider,
+      provider_used: effectiveProvider,
       model_used: modelId,
       tokens_in: tokensIn,
       tokens_out: tokensOut,
@@ -377,7 +410,7 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
 
   return {
     replyText,
-    providerUsed: provider,
+    providerUsed: effectiveProvider,
     modelUsed: modelId,
     needsHumanReview: guardrail.needsHumanReview,
   };

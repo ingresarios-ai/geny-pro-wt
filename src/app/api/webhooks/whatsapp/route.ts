@@ -140,6 +140,14 @@ export async function POST(req: NextRequest) {
       await sendWhatsAppTextMessage(senderPhone, result.replyText);
     } catch (err) {
       console.error("[WHATSAPP WEBHOOK ERROR]", err);
+      try {
+        await sendWhatsAppTextMessage(
+          incomingMsg.from,
+          "En este momento estoy realizando una actualización breve en mi motor de análisis 💜. Por favor vuelve a enviarme tu mensaje en unos minutos."
+        );
+      } catch {
+        // Evitar error secundario si WhatsApp falla
+      }
     }
   });
 
