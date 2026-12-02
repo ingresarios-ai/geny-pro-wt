@@ -561,12 +561,23 @@ async function saveAndIndexDocument(params: {
     }
   }
 
+  const isCapitanesUpload =
+    cleanCategory === "capitanes" ||
+    cleanTitle
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .includes("capitan");
+  const effectiveCategory = isCapitanesUpload ? "capitanes" : cleanCategory;
+  const effectiveScope = isCapitanesUpload ? "capitanes" : "general";
+
   const { data: doc, error } = existingId
     ? await supabase
         .from("geny_knowledge_documents")
         .update({
           title: cleanTitle,
-          category: cleanCategory,
+          category: effectiveCategory,
+          access_scope: effectiveScope,
           source_url: normalizedUrl,
           raw_content: params.rawContent,
           is_active: true,
@@ -579,7 +590,8 @@ async function saveAndIndexDocument(params: {
         .from("geny_knowledge_documents")
         .insert({
           title: cleanTitle,
-          category: cleanCategory,
+          category: effectiveCategory,
+          access_scope: effectiveScope,
           source_url: normalizedUrl,
           raw_content: params.rawContent,
           is_active: true,
@@ -1511,10 +1523,19 @@ export async function POST(req: NextRequest) {
         rawContent: draftDoc.raw_content,
       });
 
+      const isCapitanesPdf =
+        cleanCategory === "capitanes" ||
+        draftDoc.title
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLowerCase()
+          .includes("capitan");
+
       const { error: activateErr } = await supabase
         .from("geny_knowledge_documents")
         .update({
-          category: cleanCategory,
+          category: isCapitanesPdf ? "capitanes" : cleanCategory,
+          access_scope: isCapitanesPdf ? "capitanes" : "general",
           is_active: true,
           updated_at: new Date().toISOString(),
         })

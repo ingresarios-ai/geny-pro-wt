@@ -621,11 +621,21 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // Re-leer la versión más reciente del documento mensual antes de vectorizar (por si otra sesión paralela se anexó milisegundos después)
+      const { data: latestDocSnapshot } = await supabase
+        .from("geny_knowledge_documents")
+        .select("raw_content, category")
+        .eq("id", docId)
+        .maybeSingle<{ raw_content: string; category: string }>();
+
+      const contentToIndex = latestDocSnapshot?.raw_content || updatedRawContent;
+      const categoryToIndex = latestDocSnapshot?.category || finalCategory;
+
       const { chunksIndexed } = await indexKnowledgeDocument({
         documentId: docId,
         title: documentTitle,
-        category: finalCategory,
-        rawContent: updatedRawContent,
+        category: categoryToIndex,
+        rawContent: contentToIndex,
       });
 
       if (logId) {

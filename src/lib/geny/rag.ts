@@ -79,6 +79,18 @@ export async function resolveOrAutoClassifyCategory(params: {
     };
   }
 
+  const cleanTitleNorm = params.title
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  if (cleanTitleNorm.includes("capitan")) {
+    return {
+      category: "capitanes",
+      autoClassified: true,
+      isNewCategory: false,
+    };
+  }
+
   const supabase = getSupabaseAdmin();
   const { data: existingRows } = await supabase
     .from("geny_knowledge_documents")
@@ -86,7 +98,10 @@ export async function resolveOrAutoClassifyCategory(params: {
 
   const existingSet = new Set<string>(BASE_CATEGORIES);
   for (const r of existingRows || []) {
-    if (r.category) existingSet.add(r.category);
+    // No ofrecer 'capitanes' en clasificación automática de documentos generales para evitar aislar material general por error
+    if (r.category && r.category !== "capitanes") {
+      existingSet.add(r.category);
+    }
   }
   const existingList = Array.from(existingSet);
 
@@ -529,11 +544,6 @@ export async function indexKnowledgeDocument(params: {
   const supabase = getSupabaseAdmin();
   const chunks = splitIntoChunks(params.rawContent);
 
-  await supabase
-    .from("geny_knowledge_chunks")
-    .delete()
-    .eq("document_id", params.documentId);
-
   const rows: Array<{
     document_id: string;
     document_title: string;
@@ -561,22 +571,47 @@ export async function indexKnowledgeDocument(params: {
     }
   }
 
-  const INSERT_BATCH = 100;
-  for (let i = 0; i < rows.length; i += INSERT_BATCH) {
-    const batch = rows.slice(i, i + INSERT_BATCH);
-    const { error } = await supabase.from("geny_knowledge_chunks").insert(batch);
-    if (error) {
-      throw new Error(`Error indexando fragmentos: ${error.message}`);
-    }
-  }
+  // Reemplazo atómico en una sola transacción bloqueada por documento (cero lecturas vacías ni duplicados en ráfagas paralelas)
+  const rpcPayload = rows.map((r) => ({
+    document_title: r.document_title,
+    category: r.category,
+    chunk_index: r.chunk_index,
+    content: r.content,
+    embedding: r.embedding ? `[${r.embedding.join(",")}]` : null,
+  }));
 
-  await supabase
-    .from("geny_knowledge_documents")
-    .update({
-      chunks_count: rows.length,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", params.documentId);
+  const { error: rpcErr } = await supabase.rpc(
+    "replace_knowledge_document_chunks",
+    {
+      p_doc_id: params.documentId,
+      p_chunks: rpcPayload,
+    }
+  );
+
+  if (rpcErr) {
+    // Fallback secuencial si no existiera el RPC en entorno local
+    await supabase
+      .from("geny_knowledge_chunks")
+      .delete()
+      .eq("document_id", params.documentId);
+
+    const INSERT_BATCH = 100;
+    for (let i = 0; i < rows.length; i += INSERT_BATCH) {
+      const batch = rows.slice(i, i + INSERT_BATCH);
+      const { error } = await supabase.from("geny_knowledge_chunks").insert(batch);
+      if (error) {
+        throw new Error(`Error indexando fragmentos: ${error.message}`);
+      }
+    }
+
+    await supabase
+      .from("geny_knowledge_documents")
+      .update({
+        chunks_count: rows.length,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", params.documentId);
+  }
 
   await logRagUsageEvent({
     operationType: "rag_embed_768d",
