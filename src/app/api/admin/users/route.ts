@@ -41,7 +41,7 @@ function resolvePlanExpiration(
     return { ok: true, expiresAtIso: getOneMonthFromNowIso() };
   }
 
-  if (plan === "anual") {
+  if (plan === "anual" || plan === "capitan") {
     return {
       ok: true,
       expiresAtIso: rawExpiresAt
@@ -101,14 +101,19 @@ export async function POST(req: NextRequest) {
       if (!rawEmail || !rawEmail.includes("@")) continue;
 
       const phone = rawPhone ? normalizePhoneE164(rawPhone) : null;
+      const normRawPlan = rawPlan
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase();
       const plan: PlanTier = [
         "reto",
         "mensual",
         "anual",
+        "capitan",
         "vip",
         "equipo",
-      ].includes(rawPlan.toLowerCase())
-        ? (rawPlan.toLowerCase() as PlanTier)
+      ].includes(normRawPlan)
+        ? (normRawPlan as PlanTier)
         : "reto";
 
       const expResult = resolvePlanExpiration(plan, rawExp || null, false);

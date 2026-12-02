@@ -31,6 +31,9 @@ function resolveGhlPlan(rawPlan: string): PlanTier | undefined {
 
   if (!norm) return undefined;
   if (norm === "equipo" || norm === "team" || norm === "staff") return "equipo";
+  if (norm === "capitan" || norm === "capitanes" || norm.startsWith("capitan")) {
+    return "capitan";
+  }
   if (norm === "vip" || norm === "becado" || norm === "beca") return "vip";
   if (norm === "anual" || norm === "annual" || norm === "yearly") return "anual";
   if (
@@ -144,7 +147,7 @@ function resolveGhlExpiration(params: {
     return d.toISOString();
   }
 
-  if (effectivePlan === "anual") {
+  if (effectivePlan === "anual" || effectivePlan === "capitan") {
     const d = new Date();
     d.setFullYear(d.getFullYear() + 1);
     return d.toISOString();

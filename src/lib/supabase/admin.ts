@@ -3,7 +3,7 @@ import type { AiPricingConfig } from "@/lib/geny/pricing";
 
 export type ChannelType = "telegram" | "whatsapp" | "web";
 export type MembershipStatus = "active" | "past_due" | "canceled" | "suspended";
-export type PlanTier = "reto" | "mensual" | "anual" | "vip" | "equipo";
+export type PlanTier = "reto" | "mensual" | "anual" | "capitan" | "vip" | "equipo";
 export type BillingSource =
   | "whop"
   | "stripe"

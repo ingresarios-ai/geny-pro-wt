@@ -476,7 +476,14 @@ export async function POST(req: NextRequest) {
     payload.sync === true ||
     asCleanString(payload.sync).toLowerCase() === "true";
 
-  const requestedCategory = asCleanString(payload.category) || "general";
+  const isCapitanesProgram = cleanProgram
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .includes("capitan");
+  const requestedCategory = isCapitanesProgram
+    ? "capitanes"
+    : asCleanString(payload.category) || "general";
   const documentTitle = `${parsedDate.yearMonth} - ${cleanProgram} - ${parsedDate.monthNameEs} de ${parsedDate.year}`;
   const monthlyHeaderTitle = `INGRESARIOS · ${cleanProgram.toUpperCase()} (${parsedDate.monthNameEs.toUpperCase()} ${parsedDate.year})`;
   const sessionHeadingLine =

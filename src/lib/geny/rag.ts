@@ -590,7 +590,8 @@ export async function indexKnowledgeDocument(params: {
 
 export async function searchKnowledgeContext(
   queryText: string,
-  limit = 4
+  limit = 4,
+  options?: { includeCapitanes?: boolean }
 ): Promise<RetrievedChunk[]> {
   const cleanQuery = queryText.trim();
   if (!cleanQuery) return [];
@@ -602,6 +603,7 @@ export async function searchKnowledgeContext(
     query_text: cleanQuery,
     query_embedding: queryEmbedding,
     match_count: limit,
+    include_capitanes: Boolean(options?.includeCapitanes),
   });
 
   if (error || !Array.isArray(data)) {

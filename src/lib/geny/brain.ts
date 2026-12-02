@@ -142,7 +142,11 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
     };
   }
 
-  // 3. Cargar memoria reciente (últimos 10 turnos) y contexto RAG de INGRESARIOS en paralelo
+  // 3. Cargar memoria reciente (últimos 10 turnos) y contexto RAG según nivel de acceso del alumno
+  // Solo los perfiles 'capitan' y 'equipo' tienen acceso a las sesiones/documentos exclusivos de Capitanes
+  const canAccessCapitanes =
+    user.plan_tier === "capitan" || user.plan_tier === "equipo";
+
   const [historyRes, ragChunks] = await Promise.all([
     supabase
       .from("geny_messages")
@@ -150,7 +154,9 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
       .eq("user_id", user.id)
       .order("created_at", { ascending: false })
       .limit(10),
-    searchKnowledgeContext(effectiveUserText, 5),
+    searchKnowledgeContext(effectiveUserText, 5, {
+      includeCapitanes: canAccessCapitanes,
+    }),
   ]);
 
   const recentTurns = (historyRes.data || []).reverse();

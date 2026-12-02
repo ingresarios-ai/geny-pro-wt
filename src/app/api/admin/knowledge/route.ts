@@ -64,12 +64,24 @@ export async function POST(req: NextRequest) {
       rawContent: body.rawContent.trim(),
     });
 
+  const cleanTitle = body.title.trim();
+  const isCapitanesDoc =
+    category === "capitanes" ||
+    cleanTitle
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .includes("capitan");
+  const finalCategory = isCapitanesDoc ? "capitanes" : category;
+  const accessScope = isCapitanesDoc ? "capitanes" : "general";
+
   const { data: doc, error } = body.documentId
     ? await supabase
         .from("geny_knowledge_documents")
         .update({
-          title: body.title.trim(),
-          category,
+          title: cleanTitle,
+          category: finalCategory,
+          access_scope: accessScope,
           raw_content: body.rawContent.trim(),
           updated_at: new Date().toISOString(),
         })
@@ -79,8 +91,9 @@ export async function POST(req: NextRequest) {
     : await supabase
         .from("geny_knowledge_documents")
         .insert({
-          title: body.title.trim(),
-          category,
+          title: cleanTitle,
+          category: finalCategory,
+          access_scope: accessScope,
           raw_content: body.rawContent.trim(),
           is_active: true,
         })

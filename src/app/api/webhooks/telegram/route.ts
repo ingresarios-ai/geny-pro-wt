@@ -93,6 +93,7 @@ export async function POST(req: NextRequest) {
         if (
           !inWhopGroup &&
           gate.user.billing_source === "whop" &&
+          gate.user.plan_tier !== "capitan" &&
           gate.user.plan_tier !== "vip" &&
           gate.user.plan_tier !== "equipo"
         ) {

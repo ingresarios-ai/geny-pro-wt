@@ -62,6 +62,7 @@ interface KnowledgeDocSummary {
   id: string;
   title: string;
   category: string;
+  access_scope?: "general" | "capitanes";
   source_url?: string | null;
   is_active: boolean;
   chunks_count: number;
@@ -2381,6 +2382,7 @@ export default function AdminDashboardClient() {
                     <option value="reto">Solo Reto</option>
                     <option value="mensual">Solo Mensual</option>
                     <option value="anual">Solo Anual</option>
+                    <option value="capitan">Solo Capitán</option>
                     <option value="vip">Solo VIP / Becado</option>
                     <option value="equipo">Solo Equipo INGRESARIOS</option>
                   </select>
@@ -2586,8 +2588,14 @@ export default function AdminDashboardClient() {
                             </div>
                           </th>
                           <td className="px-4 py-4">
-                            <span className="inline-flex items-center rounded-md border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 font-mono text-xs font-semibold uppercase text-violet-300">
-                              {u.plan_tier}
+                            <span
+                              className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-xs font-semibold uppercase ${
+                                u.plan_tier === "capitan"
+                                  ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                                  : "border-violet-500/30 bg-violet-500/10 text-violet-300"
+                              }`}
+                            >
+                              {u.plan_tier === "capitan" ? "CAPITÁN" : u.plan_tier}
                             </span>
                             <span className="ml-2 font-mono text-xs text-slate-400">
                               · {u.billing_source}
@@ -3278,9 +3286,23 @@ export default function AdminDashboardClient() {
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="rounded-md border border-violet-500/30 bg-violet-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-violet-300">
+                          <span
+                            className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${
+                              doc.access_scope === "capitanes" ||
+                              doc.category === "capitanes"
+                                ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+                                : "border-violet-500/30 bg-violet-500/15 text-violet-300"
+                            }`}
+                          >
                             {doc.category}
                           </span>
+                          {(doc.access_scope === "capitanes" ||
+                            doc.category === "capitanes") && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                              <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                              Solo Capitán + Equipo
+                            </span>
+                          )}
                           <span className="font-mono text-[11px] text-slate-400">
                             {doc.chunks_count} chunk(s)
                           </span>
@@ -4837,7 +4859,7 @@ export default function AdminDashboardClient() {
                   setNewUserPlan(nextPlan);
                   if (nextPlan === "mensual") {
                     setNewUserExpires(getOneMonthFromTodayDateStr());
-                  } else if (nextPlan === "anual") {
+                  } else if (nextPlan === "anual" || nextPlan === "capitan") {
                     setNewUserExpires(getOneYearFromTodayDateStr());
                   } else if (nextPlan === "equipo") {
                     setNewUserExpires("");
@@ -4848,6 +4870,7 @@ export default function AdminDashboardClient() {
                 <option value="reto">Reto</option>
                 <option value="mensual">Mensual</option>
                 <option value="anual">Anual</option>
+                <option value="capitan">Capitán (Incluye Sesiones Capitanes)</option>
                 <option value="vip">VIP / Becado</option>
                 <option value="equipo">Equipo INGRESARIOS</option>
               </select>
@@ -5181,7 +5204,7 @@ export default function AdminDashboardClient() {
                       setEditPlan(nextPlan);
                       if (nextPlan === "mensual") {
                         setEditExpires(getOneMonthFromTodayDateStr());
-                      } else if (nextPlan === "anual") {
+                      } else if (nextPlan === "anual" || nextPlan === "capitan") {
                         setEditExpires(getOneYearFromTodayDateStr());
                       } else if (nextPlan === "equipo") {
                         setEditExpires("");
@@ -5192,6 +5215,7 @@ export default function AdminDashboardClient() {
                     <option value="reto">Reto</option>
                     <option value="mensual">Mensual</option>
                     <option value="anual">Anual</option>
+                    <option value="capitan">Capitán (Incluye Sesiones Capitanes)</option>
                     <option value="vip">VIP / Becado</option>
                     <option value="equipo">Equipo INGRESARIOS</option>
                   </select>
