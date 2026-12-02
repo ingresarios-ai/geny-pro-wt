@@ -90,6 +90,7 @@ interface ChannelsPayload {
     telegram: string;
     whatsapp: string;
     ghl: string;
+    sessions?: string;
     whop: string;
     stripe: string;
     hotmart: string;
@@ -99,6 +100,7 @@ interface ChannelsPayload {
     telegramSecret: boolean;
     whatsappVerifyToken: string;
     ghlSecret: boolean;
+    sessionsSecret?: boolean;
     whopSecret: boolean;
     stripeSecret: boolean;
     hotmartHottok: boolean;
@@ -3693,6 +3695,12 @@ export default function AdminDashboardClient() {
                     ok: channelsInfo.secretsConfigured.ghlSecret,
                   },
                   {
+                    name: "Sesiones Diarias (RAG)",
+                    path: "/api/webhooks/sessions",
+                    envName: "KNOWLEDGE_WEBHOOK_SECRET",
+                    ok: Boolean(channelsInfo.secretsConfigured.sessionsSecret),
+                  },
+                  {
                     name: "Whop",
                     path: "/api/webhooks/whop",
                     envName: "WHOP_WEBHOOK_SECRET",
@@ -3949,6 +3957,11 @@ export default function AdminDashboardClient() {
                         key: "GHL_PRIVATE_API_KEY" as ManagedSecretKey,
                         label: "GoHighLevel Private Integration Token (Notas)",
                         hint: "Token pit-... de GHL (Settings → Private Integrations) para escribir en Notas confirmación de correo y códigos OTP",
+                      },
+                      {
+                        key: "KNOWLEDGE_WEBHOOK_SECRET" as ManagedSecretKey,
+                        label: "Sesiones Diarias RAG Webhook Secret",
+                        hint: "Llave secreta para ingesta automática de transcripciones en /api/webhooks/sessions (header x-geny-secret)",
                       },
                       {
                         key: "WHOP_WEBHOOK_SECRET" as ManagedSecretKey,
