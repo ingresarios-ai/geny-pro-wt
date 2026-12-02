@@ -483,101 +483,172 @@ export async function POST(req: NextRequest) {
     `## ${sessionType.toUpperCase()} · ${parsedDate.ddMmYyyy}` +
     (customTitle ? ` — ${customTitle}` : "");
 
+  const supabaseInit = getSupabaseAdmin();
+  const { data: createdLog } = await supabaseInit
+    .from("geny_session_webhook_logs")
+    .insert({
+      session_key: sessionKey,
+      session_date: parsedDate.ddMmYyyy,
+      program: cleanProgram,
+      session_type: sessionType,
+      title: customTitle || null,
+      mentor: mentor || null,
+      replay_url: replayUrl || null,
+      document_title: documentTitle,
+      status: "processing",
+      raw_chars: rawTranscript.length,
+    })
+    .select("id")
+    .maybeSingle<{ id: string }>();
+
+  const logId = createdLog?.id ?? null;
+
   const processIngestion = async () => {
     await getGenySettings();
     const supabase = getSupabaseAdmin();
 
-    const bodyMarkdown = distill
-      ? await distillTranscriptToStructuredMarkdown({
-          rawTranscript,
-          sessionType,
-          ddMmYyyy: parsedDate.ddMmYyyy,
-          programLabel: cleanProgram,
-          title: customTitle || undefined,
-          mentor: mentor || undefined,
-        })
-      : stripNonReplayUrls(rawTranscript)
-          .replace(/(^|\n)##\s+/g, "$1### ")
-          .replace(/(^|\n)#\s+/g, "$1### ")
-          .trim();
+    try {
+      const bodyMarkdown = distill
+        ? await distillTranscriptToStructuredMarkdown({
+            rawTranscript,
+            sessionType,
+            ddMmYyyy: parsedDate.ddMmYyyy,
+            programLabel: cleanProgram,
+            title: customTitle || undefined,
+            mentor: mentor || undefined,
+          })
+        : stripNonReplayUrls(rawTranscript)
+            .replace(/(^|\n)##\s+/g, "$1### ")
+            .replace(/(^|\n)#\s+/g, "$1### ")
+            .trim();
 
-    const metaLines: string[] = [
-      sessionHeadingLine,
-      `<!-- session_key:${sessionKey} -->`,
-      `**Fecha:** ${parsedDate.ddMmYyyy} (${parsedDate.yyyyMmDd}) · **Programa:** ${cleanProgram}` +
-        (mentor ? ` · **Mentor:** ${mentor}` : ""),
-    ];
-    if (replayUrl) {
-      metaLines.push(`**Enlace de la sesión:** ${replayUrl}`);
-    }
-
-    const sessionBlock = `${metaLines.join("\n")}\n\n${bodyMarkdown}`;
-
-    const { data: existingDoc } = await supabase
-      .from("geny_knowledge_documents")
-      .select("id, title, category, raw_content")
-      .eq("title", documentTitle)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle<{
-        id: string;
-        title: string;
-        category: string;
-        raw_content: string;
-      }>();
-
-    const updatedRawContent = upsertSessionSectionInMonthlyDoc({
-      existingRawContent: existingDoc?.raw_content ?? null,
-      monthlyHeaderTitle,
-      yearMonth: parsedDate.yearMonth,
-      sessionKey,
-      sessionHeadingLine,
-      sessionBlock,
-    });
-
-    let docId = existingDoc?.id ?? "";
-    let finalCategory = existingDoc?.category || requestedCategory;
-
-    if (existingDoc) {
-      const { error: updErr } = await supabase
-        .from("geny_knowledge_documents")
-        .update({
-          raw_content: updatedRawContent,
-          is_active: true,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", existingDoc.id);
-      if (updErr) {
-        throw new Error(`Error actualizando documento mensual: ${updErr.message}`);
+      const metaLines: string[] = [
+        sessionHeadingLine,
+        `<!-- session_key:${sessionKey} -->`,
+        `**Fecha:** ${parsedDate.ddMmYyyy} (${parsedDate.yyyyMmDd}) · **Programa:** ${cleanProgram}` +
+          (mentor ? ` · **Mentor:** ${mentor}` : ""),
+      ];
+      if (replayUrl) {
+        metaLines.push(`**Enlace de la sesión:** ${replayUrl}`);
       }
-    } else {
-      finalCategory = slugifyKey(requestedCategory) || "general";
-      const { data: inserted, error: insErr } = await supabase
-        .from("geny_knowledge_documents")
-        .insert({
-          title: documentTitle,
-          category: finalCategory,
-          raw_content: updatedRawContent,
-          is_active: true,
-        })
-        .select("id")
-        .single<{ id: string }>();
-      if (insErr || !inserted) {
-        throw new Error(
-          `Error creando documento mensual: ${insErr?.message || "desconocido"}`
-        );
+
+      const sessionBlock = `${metaLines.join("\n")}\n\n${bodyMarkdown}`;
+      const safeCategory = slugifyKey(requestedCategory) || "general";
+
+      const { data: rpcRows, error: rpcErr } = await supabase.rpc(
+        "upsert_monthly_session_doc",
+        {
+          p_doc_title: documentTitle,
+          p_category: safeCategory,
+          p_monthly_header: monthlyHeaderTitle,
+          p_year_month: parsedDate.yearMonth,
+          p_session_key: sessionKey,
+          p_session_block: sessionBlock,
+        }
+      );
+
+      let docId = "";
+      let finalCategory = safeCategory;
+      let updatedRawContent = "";
+
+      if (!rpcErr && Array.isArray(rpcRows) && rpcRows.length > 0) {
+        docId = rpcRows[0].doc_id;
+        finalCategory = rpcRows[0].final_category || safeCategory;
+        updatedRawContent = rpcRows[0].updated_content;
+      } else {
+        // Fallback por si el RPC aún no existiera en algún entorno local
+        const { data: existingDoc } = await supabase
+          .from("geny_knowledge_documents")
+          .select("id, title, category, raw_content")
+          .eq("title", documentTitle)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle<{
+            id: string;
+            title: string;
+            category: string;
+            raw_content: string;
+          }>();
+
+        updatedRawContent = upsertSessionSectionInMonthlyDoc({
+          existingRawContent: existingDoc?.raw_content ?? null,
+          monthlyHeaderTitle,
+          yearMonth: parsedDate.yearMonth,
+          sessionKey,
+          sessionHeadingLine,
+          sessionBlock,
+        });
+
+        docId = existingDoc?.id ?? "";
+        finalCategory = existingDoc?.category || safeCategory;
+
+        if (existingDoc) {
+          const { error: updErr } = await supabase
+            .from("geny_knowledge_documents")
+            .update({
+              raw_content: updatedRawContent,
+              is_active: true,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", existingDoc.id);
+          if (updErr) {
+            throw new Error(`Error actualizando documento mensual: ${updErr.message}`);
+          }
+        } else {
+          const { data: inserted, error: insErr } = await supabase
+            .from("geny_knowledge_documents")
+            .insert({
+              title: documentTitle,
+              category: finalCategory,
+              raw_content: updatedRawContent,
+              is_active: true,
+            })
+            .select("id")
+            .single<{ id: string }>();
+          if (insErr || !inserted) {
+            throw new Error(
+              `Error creando documento mensual: ${insErr?.message || "desconocido"}`
+            );
+          }
+          docId = inserted.id;
+        }
       }
-      docId = inserted.id;
+
+      const { chunksIndexed } = await indexKnowledgeDocument({
+        documentId: docId,
+        title: documentTitle,
+        category: finalCategory,
+        rawContent: updatedRawContent,
+      });
+
+      if (logId) {
+        await supabase
+          .from("geny_session_webhook_logs")
+          .update({
+            status: "indexed",
+            document_id: docId,
+            distilled_chars: bodyMarkdown.length,
+            chunks_indexed: chunksIndexed,
+            completed_at: new Date().toISOString(),
+          })
+          .eq("id", logId);
+      }
+
+      return { documentId: docId, chunksIndexed };
+    } catch (err) {
+      if (logId) {
+        await supabase
+          .from("geny_session_webhook_logs")
+          .update({
+            status: "error",
+            error_message:
+              err instanceof Error ? err.message : "Error desconocido",
+            completed_at: new Date().toISOString(),
+          })
+          .eq("id", logId);
+      }
+      throw err;
     }
-
-    const { chunksIndexed } = await indexKnowledgeDocument({
-      documentId: docId,
-      title: documentTitle,
-      category: finalCategory,
-      rawContent: updatedRawContent,
-    });
-
-    return { documentId: docId, chunksIndexed };
   };
 
   if (runSync) {

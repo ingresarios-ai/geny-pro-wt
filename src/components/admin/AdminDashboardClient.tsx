@@ -68,6 +68,26 @@ interface KnowledgeDocSummary {
   updated_at: string;
 }
 
+interface SessionWebhookLogRow {
+  id: string;
+  session_key: string;
+  session_date: string;
+  program: string;
+  session_type: string;
+  title: string | null;
+  mentor: string | null;
+  replay_url: string | null;
+  document_id: string | null;
+  document_title: string;
+  status: "processing" | "indexed" | "error";
+  raw_chars: number;
+  distilled_chars: number;
+  chunks_indexed: number;
+  error_message: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
 interface IngestJobItem {
   id: string;
   name: string;
@@ -139,6 +159,7 @@ interface DashboardPayload {
   users: GenyUser[];
   deviceHistory: GenyDeviceHistory[];
   knowledgeDocs: KnowledgeDocSummary[];
+  sessionWebhookLogs?: SessionWebhookLogRow[];
   reviewMessages: ReviewMessageRow[];
   usageAnalytics?: UsageAnalyticsPayload;
   resolvedPricing?: AiPricingConfig;
@@ -376,6 +397,20 @@ export default function AdminDashboardClient() {
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  const hasProcessingSessionWebhooks = useMemo(
+    () =>
+      (data?.sessionWebhookLogs || []).some((row) => row.status === "processing"),
+    [data?.sessionWebhookLogs]
+  );
+
+  useEffect(() => {
+    if (!hasProcessingSessionWebhooks) return;
+    const timer = window.setInterval(() => {
+      void loadDashboard({ silent: true });
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [hasProcessingSessionWebhooks, loadDashboard]);
 
   const hasActiveIngestJobs = useMemo(
     () =>
@@ -3313,6 +3348,153 @@ export default function AdminDashboardClient() {
                   ))
                 )}
               </div>
+            </div>
+
+            {/* MONITOR E HISTORIAL DE TRANSCRIPCIONES AUTOMÁTICAS (WEBHOOK) */}
+            <div className="glass-panel rounded-3xl p-6 lg:col-span-12">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h2 className="text-lg font-bold text-white">
+                      Monitor e Historial de Sesiones Automáticas (Webhook)
+                    </h2>
+                    <span className="rounded-full border border-violet-500/30 bg-violet-500/15 px-2.5 py-0.5 font-mono text-xs font-semibold text-violet-200">
+                      {data?.sessionWebhookLogs?.length ?? 0} recibida(s)
+                    </span>
+                    {hasProcessingSessionWebhooks ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-amber-200">
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        Procesando en vivo...
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-emerald-300">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                        Webhook Activo (/api/webhooks/sessions)
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-400">
+                    Registro en tiempo real de todas las transcripciones enviadas automáticamente al Cerebro IA (destilación técnica + vectorización 768 dims).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadDashboard({ silent: true })}
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-xs font-semibold text-slate-200 transition-colors hover:border-violet-500/40 hover:bg-violet-500/15 hover:text-white"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Actualizar monitor</span>
+                </button>
+              </div>
+
+              {(data?.sessionWebhookLogs || []).length === 0 ? (
+                <p className="mt-4 text-sm text-slate-400">
+                  Aún no se han recibido transcripciones por el webhook automático.
+                </p>
+              ) : (
+                <div className="mt-4 max-h-[460px] overflow-auto rounded-2xl border border-white/10 bg-[#07090F]">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 z-10 border-b border-white/10 bg-[#0B0E17] font-mono text-[11px] uppercase tracking-wider text-slate-400">
+                      <tr>
+                        <th className="px-4 py-3">Recepción</th>
+                        <th className="px-4 py-3">Programa / Sesión</th>
+                        <th className="px-4 py-3">Fecha Clase</th>
+                        <th className="px-4 py-3">Documento Destino</th>
+                        <th className="px-4 py-3">Volumen IA</th>
+                        <th className="px-4 py-3">Estado</th>
+                        <th className="px-4 py-3 text-right">Acción</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5 text-slate-200">
+                      {(data?.sessionWebhookLogs || []).map((log) => (
+                        <tr key={log.id} className="hover:bg-white/[0.02]">
+                          <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-400">
+                            {new Date(log.created_at).toLocaleString("es-CO", {
+                              day: "2-digit",
+                              month: "short",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="rounded-md border border-indigo-500/30 bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-indigo-300">
+                                {log.program}
+                              </span>
+                              <span className="font-semibold text-white">
+                                {log.session_type}
+                              </span>
+                              {log.replay_url && (
+                                <a
+                                  href={log.replay_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-0.5 font-mono text-[11px] text-violet-300 hover:underline"
+                                >
+                                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                  Grabación
+                                </a>
+                              )}
+                            </div>
+                            {(log.title || log.mentor) && (
+                              <p className="mt-0.5 max-w-xs truncate text-[11px] text-slate-400">
+                                {[log.title, log.mentor ? `Mentor: ${log.mentor}` : ""]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </p>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-300">
+                            {log.session_date}
+                          </td>
+                          <td className="max-w-[220px] truncate px-4 py-3 text-slate-300" title={log.document_title}>
+                            {log.document_title}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-400">
+                            {Math.max(1, Math.round(log.raw_chars / 1000))}k car. &rarr;{" "}
+                            {log.distilled_chars > 0
+                              ? `${(log.distilled_chars / 1000).toFixed(1)}k minuta`
+                              : "—"}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3">
+                            {log.status === "indexed" && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                                Indexada ({log.chunks_indexed} chunks)
+                              </span>
+                            )}
+                            {log.status === "processing" && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-200">
+                                <RefreshCw className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                Procesando...
+                              </span>
+                            )}
+                            {log.status === "error" && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-300"
+                                title={log.error_message || ""}
+                              >
+                                Error
+                              </span>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right">
+                            {log.document_id && (
+                              <button
+                                type="button"
+                                onClick={() => void handleLoadDocForEdit(log.document_id!)}
+                                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[11px] font-semibold text-slate-200 transition-colors hover:border-violet-500/40 hover:bg-violet-500/15 hover:text-white"
+                              >
+                                <Pencil className="h-3 w-3" aria-hidden="true" />
+                                <span>Ver Minuta</span>
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </section>
         )}

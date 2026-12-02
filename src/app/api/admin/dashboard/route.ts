@@ -62,6 +62,7 @@ export async function GET() {
       users: [],
       deviceHistory: [],
       knowledgeDocs: [],
+      sessionWebhookLogs: [],
       reviewMessages: [],
       settings: null,
       usageAnalytics: EMPTY_USAGE_ANALYTICS,
@@ -91,6 +92,7 @@ export async function GET() {
     usersRes,
     historyRes,
     docsRes,
+    sessionLogsRes,
     reviewsRes,
     msgTodayRes,
     goldCountRes,
@@ -112,6 +114,11 @@ export async function GET() {
       .select("id, title, category, source_url, is_active, chunks_count, updated_at")
       .eq("is_active", true)
       .order("updated_at", { ascending: false }),
+    supabase
+      .from("geny_session_webhook_logs")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(100),
     supabase
       .from("geny_messages")
       .select("*, geny_users(email, full_name)")
@@ -174,6 +181,7 @@ export async function GET() {
     users,
     deviceHistory: historyRes.data || [],
     knowledgeDocs: docsRes.data || [],
+    sessionWebhookLogs: sessionLogsRes.data || [],
     reviewMessages: reviewsRes.data || [],
     usageAnalytics,
     resolvedPricing,
