@@ -1059,7 +1059,7 @@ async function fetchDriveItemBuffer(params: {
       ? `https://docs.google.com/document/d/${params.id}/export?format=pdf`
       : `https://drive.google.com/uc?export=download&id=${params.id}&confirm=t`;
 
-  const res = await fetch(downloadUrl, {
+  let res = await fetch(downloadUrl, {
     headers: {
       "User-Agent":
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
@@ -1068,9 +1068,33 @@ async function fetchDriveItemBuffer(params: {
     cache: "no-store",
   });
 
+  // Si un link docs.google.com/document/d/... es en realidad un archivo Word (.docx) subido a Drive, /export?format=pdf falla pero uc?export=download sí descarga el .docx público
+  if (
+    params.type === "gdoc" &&
+    (!res.ok || (res.headers.get("content-type") || "").includes("text/html"))
+  ) {
+    const driveDirectRes = await fetch(
+      `https://drive.google.com/uc?export=download&id=${params.id}&confirm=t`,
+      {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+        },
+        redirect: "follow",
+        cache: "no-store",
+      }
+    );
+    if (
+      driveDirectRes.ok &&
+      !(driveDirectRes.headers.get("content-type") || "").includes("text/html")
+    ) {
+      res = driveDirectRes;
+    }
+  }
+
   if (!res.ok) {
     throw new Error(
-      `No se pudo descargar el archivo (${params.id}) desde Google Drive (HTTP ${res.status}). Verifica que tenga permiso "Cualquier persona con el enlace puede ver".`
+      `No se pudo descargar el archivo (${params.id}) desde Google Drive (HTTP ${res.status}). Abre el documento → botón "Compartir" → cambia Acceso general a "Cualquier persona con el enlace (Lector)".`
     );
   }
 
