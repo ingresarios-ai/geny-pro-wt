@@ -124,8 +124,13 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
       "Hola GENY PRO, ayúdame a revisar mi proceso de estudio en INGRESARIOS.";
   }
 
-  // 2. Evaluar Guardrails y Human Handoff obligatorio de Meta
-  const guardrail = evaluateGuardrails(effectiveUserText);
+  // 2. Evaluar Guardrails sobre la intención directa del alumno (no sobre los miles de caracteres internos de una hoja Excel adjunta)
+  const guardrailSample =
+    inputType === "document"
+      ? effectiveUserText.split("--- CONTENIDO DEL ARCHIVO:")[0].trim() ||
+        effectiveUserText.slice(0, 350)
+      : effectiveUserText;
+  const guardrail = evaluateGuardrails(guardrailSample);
   if (guardrail.isHumanHandoffRequest) {
     const handoffReply =
       `Con gusto te conecto con el equipo humano de **INGRESARIOS** 💜.\n\n` +

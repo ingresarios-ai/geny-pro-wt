@@ -24,6 +24,7 @@ export type ParsedAttachmentResult =
     };
 
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024; // 15 MB
+const MAX_INLINE_PDF_BYTES = 10 * 1024 * 1024; // 10 MB para PDF inline base64
 
 function decodeXmlEntities(raw: string): string {
   return raw
@@ -89,7 +90,7 @@ function readZipEntries(zipBuffer: Buffer): Map<string, Buffer> {
         entries.set(entryName, inflateRawSync(compressedSlice));
       }
     } catch {
-      // Ignorar entrada dañada individual
+      // Ignorar entrada individual dañada
     }
   }
 
@@ -104,19 +105,81 @@ function colLettersToIndex(colLetters: string): number {
   return Math.max(0, idx - 1);
 }
 
+/**
+ * Detecta qué índices de estilo (s="...") en xl/styles.xml corresponden a fechas en Excel
+ * para convertir seriales como 46365 -> '2026-12-09'.
+ */
+function parseExcelDateStyleIndices(stylesXml: string): Set<number> {
+  const dateStyleIndices = new Set<number>();
+  const customDateNumFmts = new Set<number>();
+
+  // Formatos estándar de fecha/hora en OOXML: 14..22, 27..36, 45..47, 50..58
+  const isBuiltInDateFmt = (id: number) =>
+    (id >= 14 && id <= 22) ||
+    (id >= 27 && id <= 36) ||
+    (id >= 45 && id <= 47) ||
+    (id >= 50 && id <= 58);
+
+  const numFmtRegex = /<numFmt\b[^>]*numFmtId="(\d+)"[^>]*formatCode="([^"]+)"/g;
+  let nfMatch: RegExpExecArray | null;
+  while ((nfMatch = numFmtRegex.exec(stylesXml)) !== null) {
+    const id = Number(nfMatch[1]);
+    const code = decodeXmlEntities(nfMatch[2])
+      .replace(/"[^"]*"/g, "")
+      .replace(/\[[^\]]*\]/g, "")
+      .toLowerCase();
+    // Si contiene tokens de año/día/mes y no es formato numérico puro (# o 0.00)
+    if (/[yd]/.test(code) && !/[#0]\.[0#]/.test(code)) {
+      customDateNumFmts.add(id);
+    }
+  }
+
+  const cellXfsBlock = stylesXml.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/);
+  if (cellXfsBlock) {
+    const xfRegex = /<xf\b([^>]*?)(?:\/>|>[\s\S]*?<\/xf>)/g;
+    let xfMatch: RegExpExecArray | null;
+    let xfIdx = 0;
+    while ((xfMatch = xfRegex.exec(cellXfsBlock[1])) !== null) {
+      const attrs = xfMatch[1] || "";
+      const nfIdMatch = attrs.match(/\bnumFmtId="(\d+)"/);
+      if (nfIdMatch) {
+        const nfId = Number(nfIdMatch[1]);
+        if (isBuiltInDateFmt(nfId) || customDateNumFmts.has(nfId)) {
+          dateStyleIndices.add(xfIdx);
+        }
+      }
+      xfIdx++;
+    }
+  }
+
+  return dateStyleIndices;
+}
+
+function excelSerialToIsoDate(serial: number): string | null {
+  if (!Number.isFinite(serial) || serial < 20000 || serial > 80000) {
+    return null;
+  }
+  // Excel epoch 1899-12-30 (compensando bug histórico de 1900 leap year)
+  const utcDays = Math.floor(serial - 25569);
+  const ms = utcDays * 86400 * 1000;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString().slice(0, 10);
+}
+
 function extractXlsxText(zipBuffer: Buffer): string {
   const entries = readZipEntries(zipBuffer);
   if (entries.size === 0) return "";
 
-  // 1. Leer sharedStrings.xml si existe
+  // 1. Leer sharedStrings.xml (soportando tanto <si>...</si> como <si/> vacío)
   const sharedStrings: string[] = [];
   const sharedBuf = entries.get("xl/sharedStrings.xml");
   if (sharedBuf) {
     const xml = sharedBuf.toString("utf8");
-    const siRegex = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+    const siRegex = /<si\b[^>]*?(?:\/>|>([\s\S]*?)<\/si>)/g;
     let siMatch: RegExpExecArray | null;
     while ((siMatch = siRegex.exec(xml)) !== null) {
-      const inner = siMatch[1];
+      const inner = siMatch[1] || "";
       const parts: string[] = [];
       const tRegex = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
       let tMatch: RegExpExecArray | null;
@@ -127,35 +190,73 @@ function extractXlsxText(zipBuffer: Buffer): string {
     }
   }
 
-  // 2. Leer nombres de pestañas desde xl/workbook.xml
-  const sheetNames: string[] = [];
-  const wbBuf = entries.get("xl/workbook.xml");
-  if (wbBuf) {
-    const wbXml = wbBuf.toString("utf8");
-    const shRegex = /<sheet\b[^>]*name="([^"]+)"/g;
-    let shMatch: RegExpExecArray | null;
-    while ((shMatch = shRegex.exec(wbXml)) !== null) {
-      sheetNames.push(decodeXmlEntities(shMatch[1]));
+  // 2. Leer estilos de fecha desde xl/styles.xml
+  const stylesBuf = entries.get("xl/styles.xml");
+  const dateStyleIndices = stylesBuf
+    ? parseExcelDateStyleIndices(stylesBuf.toString("utf8"))
+    : new Set<number>();
+
+  // 3. Mapear orden real y nombres de pestañas usando xl/workbook.xml + xl/_rels/workbook.xml.rels
+  const relsMap = new Map<string, string>();
+  const relsBuf = entries.get("xl/_rels/workbook.xml.rels");
+  if (relsBuf) {
+    const relsXml = relsBuf.toString("utf8");
+    const relRegex = /<Relationship\b([^>]*?)\/?>/g;
+    let rm: RegExpExecArray | null;
+    while ((rm = relRegex.exec(relsXml)) !== null) {
+      const attrs = rm[1] || "";
+      const id = attrs.match(/\bId="([^"]+)"/)?.[1];
+      const target = attrs.match(/\bTarget="([^"]+)"/)?.[1];
+      if (id && target) {
+        const normalizedTarget = target.startsWith("/")
+          ? target.replace(/^\/+/, "")
+          : target.startsWith("xl/")
+            ? target
+            : `xl/${target.replace(/^\.\//, "")}`;
+        relsMap.set(id, normalizedTarget);
+      }
     }
   }
 
-  // 3. Recorrer hojas xl/worksheets/sheet1.xml, sheet2.xml...
-  const sheetKeys = Array.from(entries.keys())
-    .filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
-    .sort((a, b) => {
-      const na = Number(a.match(/sheet(\d+)\.xml/i)?.[1] || 0);
-      const nb = Number(b.match(/sheet(\d+)\.xml/i)?.[1] || 0);
-      return na - nb;
-    })
-    .slice(0, 8);
+  const orderedSheets: Array<{ title: string; entryKey: string }> = [];
+  const wbBuf = entries.get("xl/workbook.xml");
+  if (wbBuf) {
+    const wbXml = wbBuf.toString("utf8");
+    const shRegex = /<sheet\b([^>]*?)\/?>/g;
+    let sm: RegExpExecArray | null;
+    let fallbackIdx = 1;
+    while ((sm = shRegex.exec(wbXml)) !== null) {
+      const attrs = sm[1] || "";
+      const rawName = attrs.match(/\bname="([^"]+)"/)?.[1];
+      const rId = attrs.match(/\br:id="([^"]+)"/)?.[1];
+      const title = rawName ? decodeXmlEntities(rawName) : `Hoja ${fallbackIdx}`;
+      const mappedKey = (rId && relsMap.get(rId)) || `xl/worksheets/sheet${fallbackIdx}.xml`;
+      if (entries.has(mappedKey)) {
+        orderedSheets.push({ title, entryKey: mappedKey });
+      }
+      fallbackIdx++;
+    }
+  }
+
+  if (orderedSheets.length === 0) {
+    const fallbackKeys = Array.from(entries.keys())
+      .filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
+      .sort((a, b) => {
+        const na = Number(a.match(/sheet(\d+)\.xml/i)?.[1] || 0);
+        const nb = Number(b.match(/sheet(\d+)\.xml/i)?.[1] || 0);
+        return na - nb;
+      });
+    fallbackKeys.forEach((k, idx) => {
+      orderedSheets.push({ title: `Hoja ${idx + 1}`, entryKey: k });
+    });
+  }
 
   const outputBlocks: string[] = [];
 
-  sheetKeys.forEach((sheetKey, sheetIdx) => {
-    const sheetBuf = entries.get(sheetKey);
+  orderedSheets.slice(0, 8).forEach(({ title: sheetTitle, entryKey }) => {
+    const sheetBuf = entries.get(entryKey);
     if (!sheetBuf) return;
     const xml = sheetBuf.toString("utf8");
-    const sheetTitle = sheetNames[sheetIdx] || `Hoja ${sheetIdx + 1}`;
 
     const rowsText: string[] = [];
     const rowRegex = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
@@ -180,6 +281,8 @@ function extractXlsxText(zipBuffer: Buffer): string {
 
         const typeMatch = attrs.match(/\bt="([^"]+)"/);
         const cellType = typeMatch ? typeMatch[1] : "";
+        const styleMatch = attrs.match(/\bs="(\d+)"/);
+        const styleIdx = styleMatch ? Number(styleMatch[1]) : -1;
 
         let val = "";
         if (cellType === "inlineStr") {
@@ -201,10 +304,21 @@ function extractXlsxText(zipBuffer: Buffer): string {
                 : rawV;
           } else if (cellType === "b") {
             val = rawV === "1" ? "TRUE" : "FALSE";
+          } else if (cellType === "str" || cellType === "e") {
+            val = rawV;
           } else {
-            // Redondear decimales largos flotantes de Excel para legibilidad
             const num = Number(rawV);
-            if (
+            const isoDate =
+              rawV !== "" &&
+              !cellType &&
+              styleIdx >= 0 &&
+              dateStyleIndices.has(styleIdx)
+                ? excelSerialToIsoDate(num)
+                : null;
+
+            if (isoDate) {
+              val = isoDate;
+            } else if (
               rawV !== "" &&
               !cellType &&
               Number.isFinite(num) &&
@@ -224,7 +338,6 @@ function extractXlsxText(zipBuffer: Buffer): string {
         cells[colIdx] = val.replace(/\s+/g, " ").trim();
       }
 
-      // Recortar celdas vacías finales
       while (cells.length > 0 && cells[cells.length - 1] === "") {
         cells.pop();
       }
@@ -260,6 +373,30 @@ function extractDocxText(zipBuffer: Buffer): string {
     .trim();
 }
 
+function decodeSmartPlainText(buf: Buffer): string {
+  // UTF-16LE BOM (común en "Texto Unicode .txt/.csv" de Excel)
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return buf.subarray(2).toString("utf16le");
+  }
+  // UTF-16BE BOM
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const swapped = Buffer.from(buf.subarray(2));
+    swapped.swap16();
+    return swapped.toString("utf16le");
+  }
+  // UTF-8 (con o sin BOM) y fallback a Latin-1 / Windows-1252 si hay acentos españoles no-UTF8
+  const start =
+    buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf
+      ? 3
+      : 0;
+  const slice = buf.subarray(start);
+  const utf8Text = slice.toString("utf8");
+  if (utf8Text.includes("\uFFFD")) {
+    return slice.toString("latin1");
+  }
+  return utf8Text;
+}
+
 export function parseUserDocumentAttachment(params: {
   buffer: Buffer;
   fileName?: string | null;
@@ -273,7 +410,7 @@ export function parseUserDocumentAttachment(params: {
     return {
       kind: "unsupported",
       userMessage:
-        "El archivo supera el límite de **15 MB** por mensaje 💜. Envíame una versión más ligera, en **Excel (.xlsx)**, **CSV**, **PDF** o capturas de pantalla para revisarlo juntos.",
+        "El archivo supera el límite de **15 MB** por mensaje 💜. Envíame una versión más ligera en **Excel (.xlsx)**, **CSV**, **PDF** o capturas de pantalla para revisarlo juntos.",
     };
   }
 
@@ -303,6 +440,13 @@ export function parseUserDocumentAttachment(params: {
     lowerName.endsWith(".pdf") ||
     params.buffer.subarray(0, 4).toString("utf8") === "%PDF"
   ) {
+    if (params.buffer.length > MAX_INLINE_PDF_BYTES) {
+      return {
+        kind: "unsupported",
+        userMessage:
+          `El PDF **${fileName}** pesa más de **10 MB** 💜. Envíame únicamente las páginas que quieras revisar o exporta tu bitácora en **Excel (.xlsx)** / **CSV**.`,
+      };
+    }
     return {
       kind: "pdf",
       buffer: params.buffer,
@@ -368,14 +512,13 @@ export function parseUserDocumentAttachment(params: {
     };
   }
 
-  // 6. Archivos de texto plano / CSV / TSV / Markdown
+  // 6. Archivos de texto plano / CSV / TSV / Markdown (soportando UTF-8, Windows-1252 / Latin-1 y UTF-16 de Excel)
   if (
     /\.(csv|tsv|txt|md|json)$/i.test(lowerName) ||
     mime.startsWith("text/") ||
     mime === "application/csv"
   ) {
-    const text = params.buffer
-      .toString("utf8")
+    const text = decodeSmartPlainText(params.buffer)
       .replace(/\u0000/g, "")
       .trim();
     if (!text) {
