@@ -12,6 +12,7 @@ import {
   sendTelegramTyping,
 } from "@/lib/channels/telegram";
 import { runGenyBrain } from "@/lib/geny/brain";
+import { parseUserDocumentAttachment } from "@/lib/geny/document-reader";
 
 export const maxDuration = 60;
 
@@ -26,6 +27,12 @@ interface TelegramUpdate {
     voice?: { file_id: string; mime_type?: string };
     audio?: { file_id: string; mime_type?: string };
     photo?: Array<{ file_id: string; width: number; height: number }>;
+    document?: {
+      file_id: string;
+      file_name?: string;
+      mime_type?: string;
+      file_size?: number;
+    };
   };
 }
 
@@ -116,9 +123,11 @@ export async function POST(req: NextRequest) {
 
       await sendTelegramTyping(chatId);
 
-      let inputType: "text" | "audio" | "image" = "text";
+      let inputType: "text" | "audio" | "image" | "document" = "text";
       let mediaBuffer: Buffer | undefined;
       let mediaMimeType: string | undefined;
+      let attachmentName: string | undefined;
+      let brainText = rawText;
 
       if (msg.voice || msg.audio) {
         inputType = "audio";
@@ -132,6 +141,49 @@ export async function POST(req: NextRequest) {
         const downloaded = await downloadTelegramFile(largestPhoto.file_id);
         mediaBuffer = downloaded.buffer;
         mediaMimeType = "image/jpeg";
+      } else if (msg.document) {
+        if (msg.document.file_size && msg.document.file_size > 18 * 1024 * 1024) {
+          await sendTelegramMessage(
+            chatId,
+            "El archivo supera el límite permitido en Telegram (15-18 MB) 💜. Envíame una versión más ligera en **Excel (.xlsx)**, **CSV** o **PDF**."
+          );
+          return;
+        }
+        const downloaded = await downloadTelegramFile(msg.document.file_id);
+        const parsed = parseUserDocumentAttachment({
+          buffer: downloaded.buffer,
+          fileName: msg.document.file_name || downloaded.filePath.split("/").pop() || "archivo",
+          mimeType: msg.document.mime_type,
+        });
+
+        if (parsed.kind === "unsupported") {
+          await sendTelegramMessage(chatId, parsed.userMessage);
+          return;
+        }
+        if (parsed.kind === "image") {
+          inputType = "image";
+          mediaBuffer = parsed.buffer;
+          mediaMimeType = parsed.mimeType;
+          attachmentName = parsed.fileName;
+        } else if (parsed.kind === "pdf") {
+          inputType = "document";
+          mediaBuffer = parsed.buffer;
+          mediaMimeType = parsed.mimeType;
+          attachmentName = parsed.fileName;
+        } else {
+          inputType = "document";
+          attachmentName = parsed.fileName;
+          const prefix = rawText
+            ? `${rawText}\n\n`
+            : `Analiza mi archivo/bitácora adjunto (${parsed.fileName}) según la metodología de INGRESARIOS:\n\n`;
+          brainText = `${prefix}--- CONTENIDO DEL ARCHIVO: ${parsed.fileName} ---\n${parsed.extractedText}`;
+        }
+      } else if (!rawText) {
+        await sendTelegramMessage(
+          chatId,
+          "Puedo ayudarte con **mensajes de texto**, **notas de voz**, **fotos/capturas de tus gráficos** y archivos de tu bitácora en **Excel (.xlsx)**, **CSV**, **PDF** o **Word (.docx)** 💜."
+        );
+        return;
       }
 
       const result = await runGenyBrain({
@@ -139,9 +191,10 @@ export async function POST(req: NextRequest) {
         settings,
         channel: "telegram",
         inputType,
-        text: rawText,
+        text: brainText,
         mediaBuffer,
         mediaMimeType,
+        attachmentName,
       });
 
       await sendTelegramMessage(chatId, result.replyText);

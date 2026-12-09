@@ -120,7 +120,7 @@ export interface GenyMessage {
   id: string;
   user_id: string;
   channel: ChannelType;
-  input_type: "text" | "audio" | "image";
+  input_type: "text" | "audio" | "image" | "document";
   user_message: string;
   assistant_response: string;
   provider_used: string;

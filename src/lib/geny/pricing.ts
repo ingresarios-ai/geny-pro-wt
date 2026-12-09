@@ -43,7 +43,7 @@ export function resolveAiPricing(
 export function calculateMessageCostUsd(params: {
   provider: "gemini" | "claude";
   modelId: string;
-  inputType: "text" | "audio" | "image";
+  inputType: "text" | "audio" | "image" | "document";
   tokensIn: number;
   tokensOut: number;
   thoughtsTokens?: number;

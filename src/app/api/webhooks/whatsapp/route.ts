@@ -11,6 +11,7 @@ import {
   verifyWhatsAppSignature,
 } from "@/lib/channels/whatsapp";
 import { runGenyBrain } from "@/lib/geny/brain";
+import { parseUserDocumentAttachment } from "@/lib/geny/document-reader";
 
 export const maxDuration = 60;
 
@@ -61,6 +62,12 @@ export async function POST(req: NextRequest) {
             text?: { body?: string };
             image?: { id: string; caption?: string; mime_type?: string };
             audio?: { id: string; mime_type?: string };
+            document?: {
+              id: string;
+              caption?: string;
+              filename?: string;
+              mime_type?: string;
+            };
           }>;
         };
       }>;
@@ -88,6 +95,7 @@ export async function POST(req: NextRequest) {
       const rawText = (
         incomingMsg.text?.body ||
         incomingMsg.image?.caption ||
+        incomingMsg.document?.caption ||
         ""
       ).trim();
 
@@ -105,9 +113,11 @@ export async function POST(req: NextRequest) {
         return;
       }
 
-      let inputType: "text" | "audio" | "image" = "text";
+      let inputType: "text" | "audio" | "image" | "document" = "text";
       let mediaBuffer: Buffer | undefined;
       let mediaMimeType: string | undefined;
+      let attachmentName: string | undefined;
+      let brainText = rawText;
 
       if (incomingMsg.type === "audio" && incomingMsg.audio?.id) {
         inputType = "audio";
@@ -119,10 +129,39 @@ export async function POST(req: NextRequest) {
         const downloaded = await downloadWhatsAppMedia(incomingMsg.image.id);
         mediaBuffer = downloaded.buffer;
         mediaMimeType = downloaded.mimeType;
-      } else if (incomingMsg.type !== "text") {
+      } else if (incomingMsg.type === "document" && incomingMsg.document?.id) {
+        const downloaded = await downloadWhatsAppMedia(incomingMsg.document.id);
+        const parsed = parseUserDocumentAttachment({
+          buffer: downloaded.buffer,
+          fileName: incomingMsg.document.filename || "archivo",
+          mimeType: incomingMsg.document.mime_type || downloaded.mimeType,
+        });
+        if (parsed.kind === "unsupported") {
+          await sendWhatsAppTextMessage(senderPhone, parsed.userMessage);
+          return;
+        }
+        if (parsed.kind === "image") {
+          inputType = "image";
+          mediaBuffer = parsed.buffer;
+          mediaMimeType = parsed.mimeType;
+          attachmentName = parsed.fileName;
+        } else if (parsed.kind === "pdf") {
+          inputType = "document";
+          mediaBuffer = parsed.buffer;
+          mediaMimeType = parsed.mimeType;
+          attachmentName = parsed.fileName;
+        } else {
+          inputType = "document";
+          attachmentName = parsed.fileName;
+          const prefix = rawText
+            ? `${rawText}\n\n`
+            : `Analiza mi archivo/bitácora adjunto (${parsed.fileName}) según la metodología de INGRESARIOS:\n\n`;
+          brainText = `${prefix}--- CONTENIDO DEL ARCHIVO: ${parsed.fileName} ---\n${parsed.extractedText}`;
+        }
+      } else if (incomingMsg.type !== "text" || !rawText) {
         await sendWhatsAppTextMessage(
           senderPhone,
-          "Por ahora puedo ayudarte con mensajes de texto, notas de voz y capturas de pantalla de tus gráficos 💜."
+          "Puedo ayudarte con *mensajes de texto*, *notas de voz*, *capturas de tus gráficos* y archivos de tu bitácora en *Excel (.xlsx)*, *CSV*, *PDF* o *Word (.docx)* 💜."
         );
         return;
       }
@@ -132,9 +171,10 @@ export async function POST(req: NextRequest) {
         settings,
         channel: "whatsapp",
         inputType,
-        text: rawText,
+        text: brainText,
         mediaBuffer,
         mediaMimeType,
+        attachmentName,
       });
 
       await sendWhatsAppTextMessage(senderPhone, result.replyText);

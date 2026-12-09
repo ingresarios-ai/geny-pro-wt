@@ -19,10 +19,11 @@ export interface BrainInput {
   user: GenyUser;
   settings: GenySettings;
   channel: ChannelType;
-  inputType: "text" | "audio" | "image";
+  inputType: "text" | "audio" | "image" | "document";
   text?: string;
   mediaBuffer?: Buffer;
   mediaMimeType?: string;
+  attachmentName?: string;
 }
 
 export interface BrainOutput {
@@ -114,6 +115,15 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
       "Analiza de forma educativa este gráfico según la metodología de INGRESARIOS (sin dar señales de entrada/salida, ayúdame a observar estructura, contexto y mi plan).";
   }
 
+  if (inputType === "document" && !effectiveUserText) {
+    effectiveUserText = `Analiza el documento/bitácora adjunto (${input.attachmentName || "archivo"}) según la metodología de INGRESARIOS (PEDEM, La Rueda, gestión de riesgo y consistencia operativa).`;
+  }
+
+  if (!effectiveUserText) {
+    effectiveUserText =
+      "Hola GENY PRO, ayúdame a revisar mi proceso de estudio en INGRESARIOS.";
+  }
+
   // 2. Evaluar Guardrails y Human Handoff obligatorio de Meta
   const guardrail = evaluateGuardrails(effectiveUserText);
   if (guardrail.isHumanHandoffRequest) {
@@ -154,7 +164,7 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
       .eq("user_id", user.id)
       .order("created_at", { ascending: false })
       .limit(10),
-    searchKnowledgeContext(effectiveUserText, 5, {
+    searchKnowledgeContext(effectiveUserText.slice(0, 1200), 5, {
       includeCapitanes: canAccessCapitanes,
     }),
   ]);
@@ -221,6 +231,16 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
       type: "image",
       image: input.mediaBuffer,
       mimeType: input.mediaMimeType,
+    });
+  } else if (
+    inputType === "document" &&
+    input.mediaBuffer &&
+    input.mediaMimeType === "application/pdf"
+  ) {
+    userParts.push({
+      type: "file",
+      data: input.mediaBuffer,
+      mimeType: "application/pdf",
     });
   } else if (
     inputType === "audio" &&
@@ -389,13 +409,18 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
     pricingOverrides: settings.pricing_overrides,
   });
 
+  const storedUserMessage =
+    effectiveUserText.length > 14_000
+      ? `${effectiveUserText.slice(0, 14_000)}\n...[Contenido truncado en historial]...`
+      : effectiveUserText;
+
   // 5. Guardar mensaje + métricas + costo estimado USD + banderas de auditoría semanal + actualizar last_seen_at
   await Promise.all([
     supabase.from("geny_messages").insert({
       user_id: user.id,
       channel,
       input_type: inputType,
-      user_message: effectiveUserText,
+      user_message: storedUserMessage,
       assistant_response: replyText,
       provider_used: effectiveProvider,
       model_used: modelId,
