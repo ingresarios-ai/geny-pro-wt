@@ -319,6 +319,25 @@ export async function verifyMemberAndDeviceGate(params: {
       return { allowed: false, replyText: statusCheck.replyText };
     }
 
+    const cleanBoundInput = sanitizeInvisibleChars(incomingText).trim();
+    const compactBoundDigits = cleanBoundInput.replace(/[\s-]+/g, "");
+    const isRedundantSixDigitCode = /^\d{6}$/.test(compactBoundDigits);
+    const isRedundantOwnEmail =
+      cleanBoundInput.toLowerCase() === boundUser.email.toLowerCase() ||
+      (boundUser.alternate_emails || []).includes(cleanBoundInput.toLowerCase());
+
+    if (isRedundantSixDigitCode || isRedundantOwnEmail) {
+      const firstName = boundUser.full_name
+        ? `, ${boundUser.full_name.split(" ")[0]}`
+        : "";
+      return {
+        allowed: false,
+        replyText:
+          `✅ ¡Hola${firstName}! Tu cuenta y este dispositivo **ya están 100% activos y verificados** en **GENY PRO** 💜.\n\n` +
+          `Ya estás adentro y no necesitas ingresar ningún código ni correo nuevamente. Escríbeme directamente tu duda de trading, envíame una nota de voz, una captura de tu gráfico o tu archivo de bitácora para trabajar juntos.`,
+      };
+    }
+
     // Verificar límite diario de mensajes anti-abuso
     const maxDaily = boundUser.daily_message_override ?? settings.daily_message_limit;
     const startOfDayIso = new Date(
