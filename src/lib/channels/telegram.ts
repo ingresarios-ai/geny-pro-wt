@@ -113,8 +113,8 @@ export async function sendTelegramMessage(
   // Quitar backticks envolviendo URLs también para el fallback de texto plano
   const cleanText = text.replace(/`(https?:\/\/[^\s`]+)`/gi, "$1");
 
-  // Partir por saltos de párrafo para no cortar negritas, bloques de código ni URLs a la mitad
-  const chunks = splitTelegramChunksSmart(cleanText, 3500);
+  // Partir solo si supera 3,950 caracteres (límite Telegram: 4,096) para que casi siempre llegue en 1 solo mensaje
+  const chunks = splitTelegramChunksSmart(cleanText, 3950);
 
   for (const part of chunks) {
     const res = await fetchTelegramWithRetry(

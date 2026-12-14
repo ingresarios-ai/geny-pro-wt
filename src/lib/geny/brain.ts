@@ -204,17 +204,35 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
         referenceLinksDirective
       : referenceLinksDirective;
 
+  const wantsDeepDetail =
+    inputType === "document" ||
+    /\b(detallad[oa]|a detalle|paso a paso|completo|completa|checklist|desglosa|profundiza)\b/i.test(
+      guardrailSample
+    );
+
+  const brevityDirective = wantsDeepDetail
+    ? `\n\n--- REGLA ESTRICTA DE EXTENSIÓN (1 SOLO MENSAJE) ---\n` +
+      `El alumno pidió detalle o envió un archivo: sé concreto, directo y estructurado en viñetas accionables (máximo 320-420 palabras / menos de 3,000 caracteres para que quepa SIEMPRE en 1 solo mensaje de chat). Cero introducciones largas de halagos, cero relleno y cero diagramas ASCII.`
+    : `\n\n--- REGLA ESTRICTA DE BREVEDAD EN CHAT MÓVIL (OBLIGATORIA) ---\n` +
+      `1. CERO PAJA E INTRODUCCIONES LARGAS: No empieces con párrafos de elogios ("¡Qué excelente pregunta..."). Ve directo a responder lo que preguntó desde la primera oración.\n` +
+      `2. 1 SOLO MENSAJE CORTO Y CONCRETO: Extensión objetivo de **110 a 200 palabras** (máximo absoluto 1,500 caracteres). Usa 2-3 líneas de respuesta directa + 3 a 5 viñetas puntuales. Prohibido dibujar cajas ASCII o llenar de separadores "---".\n` +
+      `3. PROFUNDIDAD POR CAPAS: Si hay muchas opciones o estrategias posibles, resume las 2-3 más relevantes en 1 línea cada una y cierra en 1 línea preguntando cuál quiere desglosar.\n` +
+      `4. NO uses sintaxis LaTeX ($$ o \\text{}). No repitas "¡Yo honro tu proceso! 💜" en cada turno técnico seguido.`;
+
   const studentContextBlock =
     `\n\n--- CONTEXTO DEL ALUMNO ---\n` +
     `Nombre: ${user.full_name || "Trader en formación"}\n` +
     `Plan: ${user.plan_tier}\n` +
-    `Canal actual: ${channel === "web" ? "GENY PRO Web" : `${channel} (responde conciso y escaneable en celular, máx 250-350 palabras salvo que pida un plan detallado; NO uses sintaxis LaTeX como $$ o \\text{}, escribe las fórmulas en texto simple legible)`}\n` +
+    `Canal actual: ${channel === "web" ? "GENY PRO Web" : channel}\n` +
     (user.trader_profile_summary
       ? `Resumen evolutivo del alumno: ${user.trader_profile_summary}\n`
       : "");
 
   const fullSystemPrompt =
-    settings.system_prompt_compliant + studentContextBlock + knowledgeBlock;
+    settings.system_prompt_compliant +
+    studentContextBlock +
+    knowledgeBlock +
+    brevityDirective;
 
   const messages: CoreMessage[] = [];
   for (const turn of recentTurns) {
@@ -276,6 +294,9 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
   let modelId =
     provider === "claude" ? settings.claude_model : settings.gemini_model;
 
+  const geminiMaxTokens = wantsDeepDetail ? 1950 : 1250;
+  const claudeMaxTokens = wantsDeepDetail ? 1200 : 750;
+
   let aiResult;
   if (provider === "claude") {
     aiResult = await generateText({
@@ -290,8 +311,8 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
         },
         ...messages,
       ],
-      maxTokens: 900,
-      temperature: 0.45,
+      maxTokens: claudeMaxTokens,
+      temperature: 0.4,
     });
   } else {
     const candidateModels = Array.from(
@@ -311,8 +332,8 @@ export async function runGenyBrain(input: BrainInput): Promise<BrainOutput> {
           model: google(candidate),
           system: fullSystemPrompt,
           messages,
-          maxTokens: 4096,
-          temperature: 0.45,
+          maxTokens: geminiMaxTokens,
+          temperature: 0.4,
           maxRetries: 0,
           ...(candidate !== "gemini-3.5-flash-lite"
             ? {
