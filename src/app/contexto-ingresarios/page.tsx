@@ -6,9 +6,8 @@ import CopyPlainTextButton from "./CopyPlainTextButton";
 export const dynamic = "force-static";
 
 export const metadata: Metadata = {
-  title: "Documentos Consolidados en Texto Simple — Ingresarios",
-  description:
-    "Texto simple unificado de cliente.md, estrategia.md, brief.md y blueprint-webinar.md.",
+  title: "Documentos Consolidados",
+  description: "Documentos completos",
 };
 
 export default function ContextoIngresariosPlainPage() {
@@ -24,12 +23,8 @@ export default function ContextoIngresariosPlainPage() {
       <div className="mx-auto max-w-4xl space-y-5">
         <header className="sticky top-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#131826]/95 px-4 py-3 shadow-lg backdrop-blur">
           <div>
-            <h1 className="text-sm font-bold text-white">
-              Texto Simple Consolidado: cliente · estrategia · brief · blueprint-webinar
-            </h1>
-            <p className="text-xs text-slate-400">
-              4 documentos completos en una sola página sin formato Markdown
-            </p>
+            <h1 className="text-sm font-bold text-white">Documentos Consolidados</h1>
+            <p className="text-xs text-white">Documentos completos</p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
