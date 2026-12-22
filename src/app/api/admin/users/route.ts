@@ -12,7 +12,11 @@ import {
   normalizePhoneE164,
 } from "@/lib/auth/device-gate";
 import { sendMemberWelcomeEmail } from "@/lib/auth/email-otp";
-import { appendGhlContactNote, buildGhlWelcomeNote } from "@/lib/channels/ghl";
+import {
+  appendGhlContactNote,
+  buildGhlManualCodeNote,
+  buildGhlWelcomeNote,
+} from "@/lib/channels/ghl";
 
 function getOneMonthFromNowIso(): string {
   const d = new Date();
@@ -239,6 +243,7 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  await getGenySettings();
   const supabase = getSupabaseAdmin();
   const body = (await req.json()) as {
     userId: string;
@@ -246,7 +251,8 @@ export async function PATCH(req: NextRequest) {
       | "update_fields"
       | "unlink_whatsapp"
       | "unlink_telegram"
-      | "reset_swap_cooldown";
+      | "reset_swap_cooldown"
+      | "regenerate_activation_code";
     email?: string;
     full_name?: string | null;
     whatsapp_phone?: string | null;
@@ -280,64 +286,210 @@ export async function PATCH(req: NextRequest) {
   const nowIso = new Date().toISOString();
 
   if (body.action === "unlink_whatsapp") {
-    if (currentUser.whatsapp_phone) {
+    const previousPhone = currentUser.whatsapp_phone;
+    if (previousPhone) {
       await supabase.from("geny_device_history").insert({
         user_id: currentUser.id,
         channel: "whatsapp",
-        previous_identifier: currentUser.whatsapp_phone,
+        previous_identifier: previousPhone,
         new_identifier: null,
         action_type: "admin_reset",
         previous_status: "revoked",
         reason: "Desvinculación manual desde Panel Admin",
       });
+      await supabase
+        .from("geny_auth_sessions")
+        .delete()
+        .eq("channel", "whatsapp")
+        .eq("sender_identifier", previousPhone);
     }
-    await supabase
+    await Promise.all([
+      supabase
+        .from("geny_auth_sessions")
+        .delete()
+        .eq("target_user_id", currentUser.id),
+      supabase
+        .from("geny_auth_sessions")
+        .delete()
+        .eq("candidate_email", currentUser.email),
+    ]);
+
+    const freshCode = await generateUniqueActivationCode(supabase);
+    const { data: updatedUser, error: updateErr } = await supabase
       .from("geny_users")
       .update({
         whatsapp_phone: null,
         whatsapp_bound_at: null,
         whatsapp_last_swap_at: null,
+        activation_code: freshCode,
         updated_at: nowIso,
       })
-      .eq("id", currentUser.id);
-    return NextResponse.json({ ok: true });
+      .eq("id", currentUser.id)
+      .select("*")
+      .single<GenyUser>();
+
+    if (updateErr) {
+      return NextResponse.json({ error: updateErr.message }, { status: 400 });
+    }
+
+    await appendGhlContactNote({
+      ghlContactId: currentUser.ghl_contact_id,
+      email: currentUser.email,
+      userId: currentUser.id,
+      noteBody: buildGhlManualCodeNote({
+        email: currentUser.email,
+        activationCode: freshCode,
+        reason: "unlinked_whatsapp",
+        previousIdentifier: previousPhone,
+      }),
+    });
+
+    return NextResponse.json({
+      ok: true,
+      user: updatedUser,
+      activation_code: freshCode,
+      had_device: Boolean(previousPhone),
+      previous_identifier: previousPhone,
+    });
   }
 
   if (body.action === "unlink_telegram") {
-    if (currentUser.telegram_id) {
+    const previousTelegramId = currentUser.telegram_id;
+    const previousTelegramLabel = previousTelegramId
+      ? currentUser.telegram_username
+        ? `@${currentUser.telegram_username} (ID ${previousTelegramId})`
+        : previousTelegramId
+      : null;
+
+    if (previousTelegramId) {
       await supabase.from("geny_device_history").insert({
         user_id: currentUser.id,
         channel: "telegram",
-        previous_identifier: currentUser.telegram_id,
+        previous_identifier: previousTelegramLabel,
         new_identifier: null,
         action_type: "admin_reset",
         previous_status: "revoked",
         reason: "Desvinculación manual desde Panel Admin",
       });
+      await supabase
+        .from("geny_auth_sessions")
+        .delete()
+        .eq("channel", "telegram")
+        .eq("sender_identifier", previousTelegramId);
     }
-    await supabase
+    await Promise.all([
+      supabase
+        .from("geny_auth_sessions")
+        .delete()
+        .eq("target_user_id", currentUser.id),
+      supabase
+        .from("geny_auth_sessions")
+        .delete()
+        .eq("candidate_email", currentUser.email),
+    ]);
+
+    const freshCode = await generateUniqueActivationCode(supabase);
+    const { data: updatedUser, error: updateErr } = await supabase
       .from("geny_users")
       .update({
         telegram_id: null,
         telegram_username: null,
         telegram_bound_at: null,
         telegram_last_swap_at: null,
+        activation_code: freshCode,
         updated_at: nowIso,
       })
-      .eq("id", currentUser.id);
-    return NextResponse.json({ ok: true });
+      .eq("id", currentUser.id)
+      .select("*")
+      .single<GenyUser>();
+
+    if (updateErr) {
+      return NextResponse.json({ error: updateErr.message }, { status: 400 });
+    }
+
+    await appendGhlContactNote({
+      ghlContactId: currentUser.ghl_contact_id,
+      email: currentUser.email,
+      userId: currentUser.id,
+      noteBody: buildGhlManualCodeNote({
+        email: currentUser.email,
+        activationCode: freshCode,
+        reason: "unlinked_telegram",
+        previousIdentifier: previousTelegramLabel,
+      }),
+    });
+
+    return NextResponse.json({
+      ok: true,
+      user: updatedUser,
+      activation_code: freshCode,
+      had_device: Boolean(previousTelegramId),
+      previous_identifier: previousTelegramLabel,
+    });
   }
 
   if (body.action === "reset_swap_cooldown") {
-    await supabase
+    const { data: updatedUser, error: updateErr } = await supabase
       .from("geny_users")
       .update({
         whatsapp_last_swap_at: null,
         telegram_last_swap_at: null,
         updated_at: nowIso,
       })
-      .eq("id", currentUser.id);
-    return NextResponse.json({ ok: true });
+      .eq("id", currentUser.id)
+      .select("*")
+      .single<GenyUser>();
+
+    if (updateErr) {
+      return NextResponse.json({ error: updateErr.message }, { status: 400 });
+    }
+
+    return NextResponse.json({ ok: true, user: updatedUser });
+  }
+
+  if (body.action === "regenerate_activation_code") {
+    const freshCode = await generateUniqueActivationCode(supabase);
+    await Promise.all([
+      supabase
+        .from("geny_auth_sessions")
+        .delete()
+        .eq("target_user_id", currentUser.id),
+      supabase
+        .from("geny_auth_sessions")
+        .delete()
+        .eq("candidate_email", currentUser.email),
+    ]);
+
+    const { data: updatedUser, error: updateErr } = await supabase
+      .from("geny_users")
+      .update({
+        activation_code: freshCode,
+        updated_at: nowIso,
+      })
+      .eq("id", currentUser.id)
+      .select("*")
+      .single<GenyUser>();
+
+    if (updateErr) {
+      return NextResponse.json({ error: updateErr.message }, { status: 400 });
+    }
+
+    await appendGhlContactNote({
+      ghlContactId: currentUser.ghl_contact_id,
+      email: currentUser.email,
+      userId: currentUser.id,
+      noteBody: buildGhlManualCodeNote({
+        email: currentUser.email,
+        activationCode: freshCode,
+        reason: "regenerated",
+      }),
+    });
+
+    return NextResponse.json({
+      ok: true,
+      user: updatedUser,
+      activation_code: freshCode,
+    });
   }
 
   const updates: Record<string, unknown> = { updated_at: nowIso };

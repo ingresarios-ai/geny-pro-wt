@@ -39,6 +39,9 @@ import {
   Globe,
   ExternalLink,
   DollarSign,
+  Copy,
+  Check,
+  KeyRound,
   X,
 } from "lucide-react";
 import {
@@ -319,6 +322,21 @@ export default function AdminDashboardClient() {
   const [editSuspendReason, setEditSuspendReason] = useState("");
   const [editNotes, setEditNotes] = useState("");
   const [updatingSelected, setUpdatingSelected] = useState(false);
+  const [deviceActionLoading, setDeviceActionLoading] = useState<
+    | "unlink_whatsapp"
+    | "unlink_telegram"
+    | "reset_swap_cooldown"
+    | "regenerate_activation_code"
+    | null
+  >(null);
+  const [modalDeviceNotice, setModalDeviceNotice] = useState<{
+    tone: "success" | "info" | "error";
+    title: string;
+    detail: string;
+  } | null>(null);
+  const [copiedActivationType, setCopiedActivationType] = useState<
+    "code" | "instructions" | null
+  >(null);
 
   // Conocimiento RAG (Opción A: Archivos PDF/Word/Imágenes, Opción B: URLs Web / Google Drive, Manual/Edición)
   const [ingestMode, setIngestMode] = useState<"files" | "drive" | "manual">(
@@ -537,10 +555,12 @@ export default function AdminDashboardClient() {
       if (!q) return true;
       return (
         u.email.toLowerCase().includes(q) ||
+        (u.alternate_emails || []).some((e) => e.toLowerCase().includes(q)) ||
         (u.full_name || "").toLowerCase().includes(q) ||
         (u.whatsapp_phone || "").toLowerCase().includes(q) ||
         (u.telegram_id || "").toLowerCase().includes(q) ||
         (u.telegram_username || "").toLowerCase().includes(q) ||
+        (u.activation_code || "").toLowerCase().includes(q) ||
         (u.admin_notes || "").toLowerCase().includes(q)
       );
     });
@@ -703,6 +723,9 @@ export default function AdminDashboardClient() {
     );
     setEditSuspendReason(u.suspended_reason || "");
     setEditNotes(u.admin_notes || "");
+    setDeviceActionLoading(null);
+    setModalDeviceNotice(null);
+    setCopiedActivationType(null);
     manageDialogRef.current?.showModal();
   }
 
@@ -830,21 +853,147 @@ export default function AdminDashboardClient() {
   }
 
   async function handleDeviceAction(
-    action: "unlink_whatsapp" | "unlink_telegram" | "reset_swap_cooldown"
+    action:
+      | "unlink_whatsapp"
+      | "unlink_telegram"
+      | "reset_swap_cooldown"
+      | "regenerate_activation_code"
   ) {
-    if (!selectedUser) return;
-    await fetch("/api/admin/users", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ userId: selectedUser.id, action }),
-    });
-    notify(
-      action === "reset_swap_cooldown"
-        ? "Candado de 90 días liberado para este usuario."
-        : "Dispositivo desvinculado y respaldado en historial."
-    );
-    manageDialogRef.current?.close();
-    await loadDashboard();
+    if (!selectedUser || deviceActionLoading) return;
+    setDeviceActionLoading(action);
+    setCopiedActivationType(null);
+    try {
+      const res = await fetch("/api/admin/users", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: selectedUser.id, action }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        user?: GenyUser;
+        activation_code?: string;
+        had_device?: boolean;
+        previous_identifier?: string | null;
+      };
+
+      if (!res.ok || !json.ok) {
+        setModalDeviceNotice({
+          tone: "error",
+          title: "No se pudo completar la acción",
+          detail: json.error || "Ocurrió un error al actualizar el usuario.",
+        });
+        return;
+      }
+
+      const nextUser = json.user ?? {
+        ...selectedUser,
+        ...(action === "unlink_telegram"
+          ? {
+              telegram_id: null,
+              telegram_username: null,
+              telegram_bound_at: null,
+              telegram_last_swap_at: null,
+            }
+          : {}),
+        ...(action === "unlink_whatsapp"
+          ? {
+              whatsapp_phone: null,
+              whatsapp_bound_at: null,
+              whatsapp_last_swap_at: null,
+            }
+          : {}),
+        ...(json.activation_code
+          ? { activation_code: json.activation_code }
+          : {}),
+      };
+
+      setSelectedUser(nextUser);
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              users: prev.users.map((item) =>
+                item.id === nextUser.id ? nextUser : item
+              ),
+            }
+          : prev
+      );
+
+      if (action === "unlink_telegram") {
+        setEditTelegramId("");
+        setEditTelegramUsername("");
+        const codeLabel = nextUser.activation_code || json.activation_code || "";
+        setModalDeviceNotice({
+          tone: "success",
+          title: "Telegram desconectado correctamente",
+          detail: json.had_device
+            ? `Se desvinculó la sesión anterior (${json.previous_identifier || "Telegram"}) y quedó respaldada en el historial. Abajo ya tienes listo el nuevo código de activación (${codeLabel}) para pasárselo al alumno.`
+            : `Este usuario ya no tiene ningún Telegram vinculado. Abajo tienes listo su nuevo código de activación (${codeLabel}) para que pueda darse de alta directamente.`,
+        });
+        notify(`Telegram desconectado para ${nextUser.email}.`);
+      } else if (action === "unlink_whatsapp") {
+        setEditPhone("");
+        const codeLabel = nextUser.activation_code || json.activation_code || "";
+        setModalDeviceNotice({
+          tone: "success",
+          title: "WhatsApp desconectado correctamente",
+          detail: json.had_device
+            ? `Se desvinculó el número anterior (${json.previous_identifier || "WhatsApp"}) y quedó respaldado en el historial. Nuevo código de activación listo: ${codeLabel}.`
+            : `Este usuario ya tiene su espacio de WhatsApp libre. Nuevo código de activación listo: ${codeLabel}.`,
+        });
+        notify(`WhatsApp desconectado para ${nextUser.email}.`);
+      } else if (action === "regenerate_activation_code") {
+        const codeLabel = nextUser.activation_code || json.activation_code || "";
+        setModalDeviceNotice({
+          tone: "success",
+          title: `Nuevo código de activación generado: ${codeLabel}`,
+          detail:
+            "Compárteselo al alumno (o usa el botón 'Copiar mensaje para el alumno'). También quedó registrado automáticamente en las Notas de GoHighLevel.",
+        });
+        notify(`Nuevo código ${codeLabel} generado para ${nextUser.email}.`);
+      } else {
+        setModalDeviceNotice({
+          tone: "info",
+          title: "Candado de 90 días liberado",
+          detail:
+            "El alumno ya puede volver a cambiar de dispositivo sin restricción de enfriamiento.",
+        });
+        notify("Candado de 90 días liberado para este usuario.");
+      }
+
+      await loadDashboard({ silent: true });
+    } catch {
+      setModalDeviceNotice({
+        tone: "error",
+        title: "Error de conexión",
+        detail: "Verifica tu conexión e inténtalo de nuevo.",
+      });
+    } finally {
+      setDeviceActionLoading(null);
+    }
+  }
+
+  async function handleCopyActivation(mode: "code" | "instructions") {
+    if (!selectedUser?.activation_code) return;
+    const code = selectedUser.activation_code;
+    const textToCopy =
+      mode === "code"
+        ? code
+        : `¡Hola${selectedUser.full_name ? ` ${selectedUser.full_name.split(" ")[0]}` : ""}! Ya quedó lista tu cuenta de GENY PRO 💜\n\n` +
+          `1. Abre el bot oficial en Telegram aquí: https://t.me/GenyProIngresariosBot\n` +
+          `2. Presiona Iniciar (/start) y escribe directamente este código de 6 dígitos: ${code}\n\n` +
+          `Con eso tu dispositivo quedará activado al instante.`;
+
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      setCopiedActivationType(mode);
+      window.setTimeout(() => {
+        setCopiedActivationType((prev) => (prev === mode ? null : prev));
+      }, 2600);
+    } catch {
+      notify(`Código de activación: ${code}`);
+    }
   }
 
   function resolveSelectedCategory(): string | null {
@@ -5359,37 +5508,272 @@ export default function AdminDashboardClient() {
                 </div>
               </div>
 
-              {/* Acciones de Candado Anti-Piratería (90 días) */}
+              {/* Acciones de Candado Anti-Piratería (90 días) + Código Manual de Activación */}
               <div className="rounded-2xl border border-white/10 bg-[#07090F] p-4">
-                <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-violet-300">
-                  <Smartphone className="h-4 w-4" aria-hidden="true" />
-                  <span>Control de Dispositivos y Candado de 90 días</span>
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-violet-300">
+                    <Smartphone className="h-4 w-4" aria-hidden="true" />
+                    <span>Control de Dispositivos y Candado de 90 días</span>
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-semibold ${
+                        selectedUser.telegram_id
+                          ? "border-sky-500/35 bg-sky-500/15 text-sky-200"
+                          : "border-emerald-500/35 bg-emerald-500/15 text-emerald-300"
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          selectedUser.telegram_id
+                            ? "bg-sky-400"
+                            : "bg-emerald-400"
+                        }`}
+                      />
+                      {selectedUser.telegram_id
+                        ? `Telegram conectado: ${
+                            selectedUser.telegram_username
+                              ? `@${selectedUser.telegram_username}`
+                              : selectedUser.telegram_id
+                          }`
+                        : "Telegram desconectado (Libre)"}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-semibold ${
+                        selectedUser.whatsapp_phone
+                          ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-200"
+                          : "border-white/10 bg-white/[0.04] text-slate-400"
+                      }`}
+                    >
+                      {selectedUser.whatsapp_phone
+                        ? `WA: ${selectedUser.whatsapp_phone}`
+                        : "WA: Libre"}
+                    </span>
+                  </div>
+                </div>
+
+                {modalDeviceNotice && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className={`mt-3 rounded-xl border p-3 text-xs ${
+                      modalDeviceNotice.tone === "success"
+                        ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-100"
+                        : modalDeviceNotice.tone === "error"
+                          ? "border-rose-500/45 bg-rose-500/15 text-rose-100"
+                          : "border-sky-500/40 bg-sky-500/15 text-sky-100"
+                    }`}
+                  >
+                    <p className="flex items-center gap-2 font-bold">
+                      <CheckCircle2
+                        className="h-4 w-4 shrink-0 text-emerald-300"
+                        aria-hidden="true"
+                      />
+                      <span>{modalDeviceNotice.title}</span>
+                    </p>
+                    <p className="mt-1 leading-relaxed text-slate-200">
+                      {modalDeviceNotice.detail}
+                    </p>
+                  </div>
+                )}
+
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => void handleDeviceAction("unlink_whatsapp")}
-                    className="cursor-pointer rounded-xl border border-white/12 bg-white/[0.04] px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/[0.08]"
-                  >
-                    Desvincular WhatsApp ({selectedUser.whatsapp_phone || "—"})
-                  </button>
-                  <button
-                    type="button"
+                    disabled={
+                      deviceActionLoading !== null || !selectedUser.telegram_id
+                    }
                     onClick={() => void handleDeviceAction("unlink_telegram")}
-                    className="cursor-pointer rounded-xl border border-white/12 bg-white/[0.04] px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/[0.08]"
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                      selectedUser.telegram_id
+                        ? "border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+                        : "cursor-not-allowed border-emerald-500/30 bg-emerald-500/10 text-emerald-300 opacity-90"
+                    } disabled:opacity-75`}
                   >
-                    Desvincular Telegram ({selectedUser.telegram_id || "—"})
+                    {deviceActionLoading === "unlink_telegram" ? (
+                      <>
+                        <RefreshCw
+                          className="h-3.5 w-3.5 animate-spin"
+                          aria-hidden="true"
+                        />
+                        <span>Desconectando Telegram...</span>
+                      </>
+                    ) : selectedUser.telegram_id ? (
+                      <span>
+                        Desconectar Telegram (
+                        {selectedUser.telegram_username
+                          ? `@${selectedUser.telegram_username}`
+                          : selectedUser.telegram_id}
+                        )
+                      </span>
+                    ) : (
+                      <>
+                        <CheckCircle2
+                          className="h-3.5 w-3.5 text-emerald-300"
+                          aria-hidden="true"
+                        />
+                        <span>Telegram desconectado</span>
+                      </>
+                    )}
                   </button>
+
                   <button
                     type="button"
+                    disabled={
+                      deviceActionLoading !== null ||
+                      !selectedUser.whatsapp_phone
+                    }
+                    onClick={() => void handleDeviceAction("unlink_whatsapp")}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                      selectedUser.whatsapp_phone
+                        ? "border-white/15 bg-white/[0.05] text-slate-200 hover:bg-white/[0.1]"
+                        : "cursor-not-allowed border-white/10 bg-white/[0.02] text-slate-500"
+                    } disabled:opacity-75`}
+                  >
+                    {deviceActionLoading === "unlink_whatsapp" ? (
+                      <>
+                        <RefreshCw
+                          className="h-3.5 w-3.5 animate-spin"
+                          aria-hidden="true"
+                        />
+                        <span>Desconectando WhatsApp...</span>
+                      </>
+                    ) : selectedUser.whatsapp_phone ? (
+                      <span>
+                        Desconectar WhatsApp ({selectedUser.whatsapp_phone})
+                      </span>
+                    ) : (
+                      <span>WhatsApp desconectado</span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={deviceActionLoading !== null}
                     onClick={() =>
                       void handleDeviceAction("reset_swap_cooldown")
                     }
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-60"
                   >
                     <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Liberar Candado de 90 días</span>
+                    <span>
+                      {deviceActionLoading === "reset_swap_cooldown"
+                        ? "Liberando..."
+                        : "Liberar Candado de 90 días"}
+                    </span>
                   </button>
+                </div>
+
+                {/* Código de Activación Manual Directa (6 dígitos) para Soporte */}
+                <div className="mt-4 rounded-xl border border-violet-500/30 bg-violet-500/[0.07] p-3.5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-violet-200">
+                        <KeyRound
+                          className="h-3.5 w-3.5 text-violet-300"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          Código de Activación Manual (Alta Directa por Soporte)
+                        </span>
+                      </p>
+                      <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+                        Si al alumno se le complica recibir el correo, pásale
+                        este código. Solo debe abrir{" "}
+                        <strong className="font-mono text-white">
+                          @GenyProIngresariosBot
+                        </strong>{" "}
+                        y enviar estos 6 dígitos directamente (sin escribir su
+                        correo).
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 rounded-xl border border-violet-400/40 bg-[#05070C] px-3.5 py-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        Código:
+                      </span>
+                      <span className="font-mono text-lg font-extrabold tracking-[0.22em] text-emerald-300">
+                        {selectedUser.activation_code || "------"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={deviceActionLoading !== null}
+                      onClick={() =>
+                        void handleDeviceAction("regenerate_activation_code")
+                      }
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-violet-400/40 bg-violet-600/25 px-3 py-1.5 text-xs font-semibold text-violet-100 transition-colors hover:bg-violet-600/40 disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${
+                          deviceActionLoading === "regenerate_activation_code"
+                            ? "animate-spin"
+                            : ""
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {deviceActionLoading === "regenerate_activation_code"
+                          ? "Generando código..."
+                          : "Generar nuevo código"}
+                      </span>
+                    </button>
+
+                    {selectedUser.activation_code && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyActivation("code")}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-semibold text-slate-100 transition-colors hover:bg-white/[0.12]"
+                        >
+                          {copiedActivationType === "code" ? (
+                            <>
+                              <Check
+                                className="h-3.5 w-3.5 text-emerald-300"
+                                aria-hidden="true"
+                              />
+                              <span className="text-emerald-300">
+                                ¡Código copiado!
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Copiar código</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyActivation("instructions")
+                          }
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25"
+                        >
+                          {copiedActivationType === "instructions" ? (
+                            <>
+                              <Check
+                                className="h-3.5 w-3.5 text-emerald-300"
+                                aria-hidden="true"
+                              />
+                              <span className="text-emerald-200">
+                                ¡Mensaje copiado!
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Copiar mensaje para el alumno</span>
+                            </>
+                          )}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 {/* Historial de teléfonos/dispositivos anteriores respaldados y bloqueados */}

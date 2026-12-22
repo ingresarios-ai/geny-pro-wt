@@ -245,3 +245,38 @@ export function buildGhlDeviceBoundNote(params: {
     `• Fecha y hora (COL): ${stamp}`
   );
 }
+
+export function buildGhlManualCodeNote(params: {
+  email: string;
+  activationCode: string;
+  reason: "regenerated" | "unlinked_telegram" | "unlinked_whatsapp";
+  previousIdentifier?: string | null;
+}): string {
+  const stamp = formatBogotaTimestamp();
+  if (params.reason === "unlinked_telegram") {
+    return (
+      `🔓 [GENY PRO · Telegram Desconectado desde Panel Admin]\n` +
+      `• Usuario: ${params.email}\n` +
+      `• Telegram anterior desvinculado: ${params.previousIdentifier || "Sin dispositivo previo"}\n` +
+      `• Nuevo código de activación manual (6 dígitos): ${params.activationCode}\n` +
+      `• Enlace Bot Telegram: https://t.me/GenyProIngresariosBot\n` +
+      `• Fecha y hora (COL): ${stamp}`
+    );
+  }
+  if (params.reason === "unlinked_whatsapp") {
+    return (
+      `🔓 [GENY PRO · WhatsApp Desconectado desde Panel Admin]\n` +
+      `• Usuario: ${params.email}\n` +
+      `• WhatsApp anterior desvinculado: ${params.previousIdentifier || "Sin dispositivo previo"}\n` +
+      `• Nuevo código de activación manual (6 dígitos): ${params.activationCode}\n` +
+      `• Fecha y hora (COL): ${stamp}`
+    );
+  }
+  return (
+    `🔑 [GENY PRO · Nuevo Código de Activación Manual]\n` +
+    `• Usuario: ${params.email}\n` +
+    `• Código directo (6 dígitos): ${params.activationCode}\n` +
+    `• Instrucción: Abrir https://t.me/GenyProIngresariosBot y enviar los 6 números directamente.\n` +
+    `• Fecha y hora (COL): ${stamp}`
+  );
+}

@@ -103,12 +103,12 @@ export async function GET() {
       .from("geny_users")
       .select("*")
       .order("created_at", { ascending: false })
-      .limit(250),
+      .limit(5000),
     supabase
       .from("geny_device_history")
       .select("*")
       .order("created_at", { ascending: false })
-      .limit(100),
+      .limit(1000),
     supabase
       .from("geny_knowledge_documents")
       .select("id, title, category, access_scope, source_url, is_active, chunks_count, updated_at")
