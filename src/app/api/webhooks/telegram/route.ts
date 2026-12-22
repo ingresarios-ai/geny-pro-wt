@@ -74,15 +74,11 @@ export async function POST(req: NextRequest) {
 
       const rawText = (msg.text || msg.caption || "").trim();
 
-      if (rawText === "/start") {
-        // Dejar que el gate guíe la bienvenida o reconozca si ya está vinculado
-      }
-
       const gate = await verifyMemberAndDeviceGate({
         channel: "telegram",
         senderIdentifier: senderId,
         senderUsername: msg.from?.username ?? null,
-        incomingText: rawText === "/start" ? "" : rawText,
+        incomingText: rawText,
         settings,
       });
 

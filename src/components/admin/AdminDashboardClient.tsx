@@ -981,9 +981,9 @@ export default function AdminDashboardClient() {
       mode === "code"
         ? code
         : `¡Hola${selectedUser.full_name ? ` ${selectedUser.full_name.split(" ")[0]}` : ""}! Ya quedó lista tu cuenta de GENY PRO 💜\n\n` +
-          `1. Abre el bot oficial en Telegram aquí: https://t.me/GenyProIngresariosBot\n` +
-          `2. Presiona Iniciar (/start) y escribe directamente este código de 6 dígitos: ${code}\n\n` +
-          `Con eso tu dispositivo quedará activado al instante.`;
+          `1. Toca este enlace directo y presiona Iniciar (Start) en Telegram para activarla en 1 clic:\n` +
+          `https://t.me/GenyProIngresariosBot?start=${code}\n\n` +
+          `2. Si te pide código, escribe directamente estos 6 números en el chat: ${code}`;
 
     try {
       await navigator.clipboard.writeText(textToCopy);
@@ -5565,10 +5565,22 @@ export default function AdminDashboardClient() {
                     }`}
                   >
                     <p className="flex items-center gap-2 font-bold">
-                      <CheckCircle2
-                        className="h-4 w-4 shrink-0 text-emerald-300"
-                        aria-hidden="true"
-                      />
+                      {modalDeviceNotice.tone === "error" ? (
+                        <AlertTriangle
+                          className="h-4 w-4 shrink-0 text-rose-300"
+                          aria-hidden="true"
+                        />
+                      ) : modalDeviceNotice.tone === "info" ? (
+                        <Unlock
+                          className="h-4 w-4 shrink-0 text-sky-300"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <CheckCircle2
+                          className="h-4 w-4 shrink-0 text-emerald-300"
+                          aria-hidden="true"
+                        />
+                      )}
                       <span>{modalDeviceNotice.title}</span>
                     </p>
                     <p className="mt-1 leading-relaxed text-slate-200">

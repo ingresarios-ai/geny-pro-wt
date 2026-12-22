@@ -1,13 +1,39 @@
 import { NextResponse } from "next/server";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { isAdminAuthenticated } from "@/lib/auth/admin-session";
 import { DEFAULT_AI_PRICING, resolveAiPricing } from "@/lib/geny/pricing";
 import {
+  GenyUser,
   UsageAnalyticsPayload,
   getEffectiveSecretsMap,
   getGenySettings,
   getSupabaseAdmin,
   isSupabaseAdminConfigured,
 } from "@/lib/supabase/admin";
+
+async function fetchAllGenyUsers(
+  supabase: SupabaseClient
+): Promise<GenyUser[]> {
+  const pageSize = 1000;
+  const maxPages = 10;
+  const all: GenyUser[] = [];
+
+  for (let page = 0; page < maxPages; page++) {
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const { data, error } = await supabase
+      .from("geny_users")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .range(from, to);
+
+    if (error || !data || data.length === 0) break;
+    all.push(...(data as GenyUser[]));
+    if (data.length < pageSize) break;
+  }
+
+  return all;
+}
 
 const EMPTY_USAGE_ANALYTICS: UsageAnalyticsPayload = {
   summary: {
@@ -89,7 +115,7 @@ export async function GET() {
 
   const [
     settings,
-    usersRes,
+    users,
     historyRes,
     docsRes,
     sessionLogsRes,
@@ -99,11 +125,7 @@ export async function GET() {
     usageRpcRes,
   ] = await Promise.all([
     getGenySettings(),
-    supabase
-      .from("geny_users")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(5000),
+    fetchAllGenyUsers(supabase),
     supabase
       .from("geny_device_history")
       .select("*")
@@ -154,7 +176,6 @@ export async function GET() {
     resendKey: secretsMeta.RESEND_API_KEY.hasValue,
   };
 
-  const users = usersRes.data || [];
   const activeUsers = users.filter((u) => u.membership_status === "active").length;
   const suspendedUsers = users.filter(
     (u) => u.membership_status === "suspended"

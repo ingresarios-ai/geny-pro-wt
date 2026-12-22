@@ -320,8 +320,14 @@ export async function verifyMemberAndDeviceGate(params: {
     }
 
     const cleanBoundInput = sanitizeInvisibleChars(incomingText).trim();
+    if (/^\/start$/i.test(cleanBoundInput)) {
+      return { allowed: true, user: boundUser };
+    }
+
     const compactBoundDigits = cleanBoundInput.replace(/[\s-]+/g, "");
-    const isRedundantSixDigitCode = /^\d{6}$/.test(compactBoundDigits);
+    const isRedundantSixDigitCode =
+      /^\d{6}$/.test(compactBoundDigits) ||
+      /^\/start\s+\d{6}$/i.test(cleanBoundInput);
     const isRedundantOwnEmail =
       cleanBoundInput.toLowerCase() === boundUser.email.toLowerCase() ||
       (boundUser.alternate_emails || []).includes(cleanBoundInput.toLowerCase());
@@ -362,8 +368,23 @@ export async function verifyMemberAndDeviceGate(params: {
     return { allowed: true, user: boundUser };
   }
 
-  // 2. No está vinculado actualmente: revisar si hay una sesión de autenticación/cambio en curso
-  const cleanText = incomingText.trim();
+  // 2. No está vinculado actualmente: revisar si presionó /start limpio o si hay sesión en curso
+  const cleanText = sanitizeInvisibleChars(incomingText).trim();
+  if (/^\/start$/i.test(cleanText)) {
+    await supabase
+      .from("geny_auth_sessions")
+      .delete()
+      .eq("channel", channel)
+      .eq("sender_identifier", senderId);
+
+    return {
+      allowed: false,
+      replyText:
+        `¡Hola! Soy **GENY PRO**, tu mentora de trading y mentalidad en **INGRESARIOS** 💜.\n\n` +
+        `Para activar tu acceso, **escribe aquí abajo en este mismo chat** el correo electrónico con el que te inscribiste (o escribe directamente tu código de 6 dígitos si te lo dio soporte) y presiona Enviar.`,
+    };
+  }
+
   const candidateEmail = extractEmailFromMessage(cleanText);
   const sixDigitCode = candidateEmail ? null : extractSixDigitCode(cleanText);
 
@@ -602,18 +623,19 @@ export async function verifyMemberAndDeviceGate(params: {
     }
   }
 
-  // --- PASO B2: El usuario ingresó directamente un código de activación de 6 dígitos (Soporte) sin haber puesto su correo antes ---
+  // --- PASO B2: El usuario ingresó directamente un código de activación de 6 dígitos (Soporte o enlace /start CODIGO) ---
   if (sixDigitCode && !candidateEmail) {
+    const isDirectStartLink = /^\/start\s+\d{6}$/i.test(cleanText);
     const priorAttempts =
       session && session.step === "awaiting_email" && !isSessionExpired
         ? session.attempts ?? 0
         : 0;
 
-    if (priorAttempts >= 6) {
+    if (priorAttempts >= 10 && !isDirectStartLink) {
       return {
         allowed: false,
         replyText:
-          "Demasiados intentos con códigos inválidos. Por favor **escríbeme tu correo electrónico** registrado para enviarte un código nuevo.",
+          "Demasiados intentos con códigos inválidos. Presiona **/start** o **escríbeme tu correo electrónico** registrado para enviarte un código nuevo.",
       };
     }
 
@@ -753,18 +775,26 @@ export async function verifyMemberAndDeviceGate(params: {
     };
   }
 
-  // --- PASO D: Revisar si este número fue BLOQUEADO previamente por transferencia a otro equipo ---
+  // --- PASO D: Revisar si este número fue BLOQUEADO previamente por transferencia o desconexión de admin ---
   const { data: revokedRecord } = await supabase
     .from("geny_device_history")
-    .select("created_at")
+    .select("created_at, action_type")
     .eq("channel", channel)
     .eq("previous_identifier", senderId)
     .eq("previous_status", "revoked")
     .order("created_at", { ascending: false })
     .limit(1)
-    .maybeSingle();
+    .maybeSingle<{ created_at: string; action_type: string }>();
 
   if (revokedRecord) {
+    if (revokedRecord.action_type === "admin_reset") {
+      return {
+        allowed: false,
+        replyText:
+          `🔒 **Tu sesión en este dispositivo fue desconectada por soporte.**\n\n` +
+          `Para volver a activar tu cuenta, escribe aquí abajo tu **correo electrónico** registrado o envía directamente el **código de activación de 6 dígitos** que te compartió nuestro equipo.`,
+      };
+    }
     return {
       allowed: false,
       replyText:

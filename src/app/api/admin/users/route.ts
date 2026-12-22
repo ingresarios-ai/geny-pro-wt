@@ -123,9 +123,19 @@ export async function POST(req: NextRequest) {
       const expResult = resolvePlanExpiration(plan, rawExp || null, false);
       const expiresAtIso = expResult.ok ? expResult.expiresAtIso : null;
 
+      const cleanCsvEmail = rawEmail.toLowerCase();
+      const { data: existingCsvUser } = await supabase
+        .from("geny_users")
+        .select("activation_code")
+        .eq("email", cleanCsvEmail)
+        .maybeSingle<{ activation_code: string | null }>();
+      const csvActivationCode =
+        existingCsvUser?.activation_code ||
+        (await generateUniqueActivationCode(supabase));
+
       const { error } = await supabase.from("geny_users").upsert(
         {
-          email: rawEmail.toLowerCase(),
+          email: cleanCsvEmail,
           full_name: rawName || null,
           ...(phone
             ? {
@@ -136,6 +146,7 @@ export async function POST(req: NextRequest) {
           plan_tier: plan,
           membership_status: "active",
           billing_source: "csv",
+          activation_code: csvActivationCode,
           expires_at: expiresAtIso,
           updated_at: new Date().toISOString(),
         },
@@ -365,11 +376,16 @@ export async function PATCH(req: NextRequest) {
       await supabase.from("geny_device_history").insert({
         user_id: currentUser.id,
         channel: "telegram",
-        previous_identifier: previousTelegramLabel,
+        previous_identifier: previousTelegramId,
         new_identifier: null,
         action_type: "admin_reset",
         previous_status: "revoked",
-        reason: "Desvinculación manual desde Panel Admin",
+        reason: currentUser.telegram_username
+          ? `Desvinculación manual desde Panel Admin (@${currentUser.telegram_username})`
+          : "Desvinculación manual desde Panel Admin",
+        metadata: {
+          telegram_username: currentUser.telegram_username ?? null,
+        },
       });
       await supabase
         .from("geny_auth_sessions")
@@ -542,14 +558,24 @@ export async function PATCH(req: NextRequest) {
           action_type: "admin_reset",
           previous_status: "revoked",
           reason: "Edición manual de Telegram ID desde Panel Admin",
+          metadata: {
+            telegram_username: currentUser.telegram_username ?? null,
+          },
         });
       }
       updates.telegram_id = cleanTgId;
       updates.telegram_bound_at = cleanTgId ? nowIso : null;
+      if (!cleanTgId) {
+        updates.telegram_username = null;
+        updates.telegram_last_swap_at = null;
+      }
     }
   }
 
-  if (body.telegram_username !== undefined) {
+  if (
+    body.telegram_username !== undefined &&
+    updates.telegram_id !== null
+  ) {
     updates.telegram_username =
       body.telegram_username?.trim().replace(/^@/, "") || null;
   }
