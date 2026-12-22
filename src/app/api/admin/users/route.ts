@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/auth/admin-session";
 import {
@@ -30,6 +31,98 @@ function getOneYearFromNowIso(): string {
   return d.toISOString();
 }
 
+function parseFlexibleDateIso(raw?: string | null): {
+  valid: boolean;
+  iso: string | null;
+} {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return { valid: true, iso: null };
+
+  // Formato YYYY-MM-DD o YYYY/MM/DD
+  const isoMatch = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    const dt = new Date(Date.UTC(y, m - 1, d, 23, 59, 59));
+    if (
+      dt.getUTCFullYear() === y &&
+      dt.getUTCMonth() === m - 1 &&
+      dt.getUTCDate() === d
+    ) {
+      return { valid: true, iso: dt.toISOString() };
+    }
+    return { valid: false, iso: null };
+  }
+
+  // Formato latinoamericano común en Excel: DD/MM/YYYY o DD-MM-YYYY
+  const latamMatch = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (latamMatch) {
+    const d = Number(latamMatch[1]);
+    const m = Number(latamMatch[2]);
+    const y = Number(latamMatch[3]);
+    const dt = new Date(Date.UTC(y, m - 1, d, 23, 59, 59));
+    if (
+      dt.getUTCFullYear() === y &&
+      dt.getUTCMonth() === m - 1 &&
+      dt.getUTCDate() === d
+    ) {
+      return { valid: true, iso: dt.toISOString() };
+    }
+    return { valid: false, iso: null };
+  }
+
+  const parsedMs = Date.parse(trimmed);
+  if (!Number.isNaN(parsedMs)) {
+    return { valid: true, iso: new Date(parsedMs).toISOString() };
+  }
+
+  return { valid: false, iso: null };
+}
+
+function splitCsvCells(line: string): string[] {
+  if (line.includes("\t")) {
+    return line.split("\t").map((c) => c.trim().replace(/^"(.*)"$/, "$1").trim());
+  }
+
+  let commas = 0;
+  let semicolons = 0;
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (!inQuotes) {
+      if (ch === ",") commas++;
+      else if (ch === ";") semicolons++;
+    }
+  }
+
+  const delimiter = semicolons > commas ? ";" : ",";
+  const cells: string[] = [];
+  let current = "";
+  inQuotes = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === delimiter && !inQuotes) {
+      cells.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
 function resolvePlanExpiration(
   plan: PlanTier,
   rawExpiresAt?: string | null,
@@ -45,17 +138,24 @@ function resolvePlanExpiration(
     return { ok: true, expiresAtIso: getOneMonthFromNowIso() };
   }
 
+  const parsedDate = parseFlexibleDateIso(rawExpiresAt);
+  if (!parsedDate.valid) {
+    return {
+      ok: false,
+      error:
+        "Formato de fecha inválido. Usa AAAA-MM-DD (ej. 2027-01-31) o DD/MM/AAAA.",
+    };
+  }
+
   if (plan === "anual" || plan === "capitan") {
     return {
       ok: true,
-      expiresAtIso: rawExpiresAt
-        ? new Date(rawExpiresAt).toISOString()
-        : getOneYearFromNowIso(),
+      expiresAtIso: parsedDate.iso ?? getOneYearFromNowIso(),
     };
   }
 
   // Reto y VIP / Becado: Fecha de vencimiento seteada por el admin
-  if (!rawExpiresAt || !rawExpiresAt.trim()) {
+  if (!parsedDate.iso) {
     if (requireAdminDate) {
       return {
         ok: false,
@@ -68,7 +168,7 @@ function resolvePlanExpiration(
     return { ok: true, expiresAtIso: null };
   }
 
-  return { ok: true, expiresAtIso: new Date(rawExpiresAt).toISOString() };
+  return { ok: true, expiresAtIso: parsedDate.iso };
 }
 
 export async function POST(req: NextRequest) {
@@ -88,21 +188,54 @@ export async function POST(req: NextRequest) {
     expires_at?: string | null;
     admin_notes?: string;
     csvText?: string;
+    sendWelcomeEmails?: boolean;
   };
 
   if (body.mode === "csv" && body.csvText) {
-    // Formato esperado por línea: email,nombre,telefono_opcional,plan_opcional,vencimiento_iso_opcional
-    const lines = body.csvText
+    // Columnas soportadas (separadas por coma, punto y coma de Excel ES, o tabulación):
+    // email, nombre_opcional, telefono_opcional, plan_opcional, vencimiento_opcional, notas_opcional
+    const rawLines = body.csvText
+      .replace(/^\uFEFF/, "")
       .split(/\r?\n/)
       .map((l) => l.trim())
-      .filter((l) => l && !l.toLowerCase().startsWith("email,"));
+      .filter(Boolean);
 
-    let imported = 0;
-    for (const line of lines) {
-      const [rawEmail, rawName, rawPhone, rawPlan, rawExp] = line
-        .split(",")
-        .map((s) => s?.trim() || "");
-      if (!rawEmail || !rawEmail.includes("@")) continue;
+    interface ParsedCsvMember {
+      email: string;
+      fullName: string | null;
+      phone: string | null;
+      plan: PlanTier;
+      hasExplicitDate: boolean;
+      expiresAtIso: string | null;
+      notes: string | null;
+    }
+
+    const dedupedByEmail = new Map<string, ParsedCsvMember>();
+    let skippedInvalid = 0;
+    let duplicatesMerged = 0;
+
+    for (let idx = 0; idx < rawLines.length; idx++) {
+      const cells = splitCsvCells(rawLines[idx]);
+      const rawEmail = (cells[0] || "").trim().toLowerCase();
+      const rawName = (cells[1] || "").trim();
+      const rawPhone = (cells[2] || "").trim();
+      const rawPlan = (cells[3] || "").trim();
+      const rawExp = (cells[4] || "").trim();
+      const rawNotes = (cells[5] || "").trim();
+
+      // Omitir encabezado si la primera fila es "email", "correo", etc.
+      if (
+        idx === 0 &&
+        !rawEmail.includes("@") &&
+        /^(email|e-mail|correo|mail|usuario|alumno)/i.test(rawEmail)
+      ) {
+        continue;
+      }
+
+      if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+        skippedInvalid++;
+        continue;
+      }
 
       const phone = rawPhone ? normalizePhoneE164(rawPhone) : null;
       const normRawPlan = rawPlan
@@ -120,42 +253,180 @@ export async function POST(req: NextRequest) {
         ? (normRawPlan as PlanTier)
         : "reto";
 
-      const expResult = resolvePlanExpiration(plan, rawExp || null, false);
-      const expiresAtIso = expResult.ok ? expResult.expiresAtIso : null;
+      const parsedCsvDate = parseFlexibleDateIso(rawExp || null);
+      let expiresAtIso: string | null = null;
+      if (plan === "equipo") {
+        expiresAtIso = null;
+      } else if (parsedCsvDate.valid && parsedCsvDate.iso) {
+        expiresAtIso = parsedCsvDate.iso;
+      } else if (plan === "anual" || plan === "capitan" || plan === "vip") {
+        expiresAtIso = getOneYearFromNowIso();
+      } else {
+        // reto y mensual sin fecha explícita en el CSV -> +1 mes por seguridad (evita cuentas Reto permanentes por omisión)
+        expiresAtIso = getOneMonthFromNowIso();
+      }
 
-      const cleanCsvEmail = rawEmail.toLowerCase();
-      const { data: existingCsvUser } = await supabase
-        .from("geny_users")
-        .select("activation_code")
-        .eq("email", cleanCsvEmail)
-        .maybeSingle<{ activation_code: string | null }>();
-      const csvActivationCode =
-        existingCsvUser?.activation_code ||
-        (await generateUniqueActivationCode(supabase));
+      if (dedupedByEmail.has(rawEmail)) {
+        duplicatesMerged++;
+      }
 
-      const { error } = await supabase.from("geny_users").upsert(
-        {
-          email: cleanCsvEmail,
-          full_name: rawName || null,
-          ...(phone
-            ? {
-                whatsapp_phone: phone,
-                whatsapp_bound_at: new Date().toISOString(),
-              }
-            : {}),
-          plan_tier: plan,
-          membership_status: "active",
-          billing_source: "csv",
-          activation_code: csvActivationCode,
-          expires_at: expiresAtIso,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "email" }
-      );
-      if (!error) imported++;
+      dedupedByEmail.set(rawEmail, {
+        email: rawEmail,
+        fullName: rawName || null,
+        phone,
+        plan,
+        hasExplicitDate: Boolean(rawExp && parsedCsvDate.valid && parsedCsvDate.iso),
+        expiresAtIso,
+        notes: rawNotes || null,
+      });
     }
 
-    return NextResponse.json({ ok: true, imported });
+    const parsedMembers = Array.from(dedupedByEmail.values());
+    if (parsedMembers.length === 0) {
+      return NextResponse.json(
+        {
+          error:
+            "No se detectó ninguna fila con un correo electrónico válido en la primera columna.",
+        },
+        { status: 400 }
+      );
+    }
+
+    // Precargar usuarios existentes y códigos activos en memoria para importación rápida en lotes
+    const existingByEmail = new Map<
+      string,
+      {
+        id: string;
+        full_name: string | null;
+        expires_at: string | null;
+        membership_status: MembershipStatus;
+        activation_code: string | null;
+        whatsapp_phone: string | null;
+        whatsapp_bound_at: string | null;
+        admin_notes: string | null;
+        ghl_contact_id: string | null;
+      }
+    >();
+
+    const allEmails = parsedMembers.map((m) => m.email);
+    for (let i = 0; i < allEmails.length; i += 200) {
+      const emailChunk = allEmails.slice(i, i + 200);
+      const { data: existingRows } = await supabase
+        .from("geny_users")
+        .select(
+          "id, email, full_name, expires_at, membership_status, activation_code, whatsapp_phone, whatsapp_bound_at, admin_notes, ghl_contact_id"
+        )
+        .in("email", emailChunk);
+
+      for (const row of existingRows || []) {
+        existingByEmail.set(String(row.email).toLowerCase(), {
+          id: row.id as string,
+          full_name: (row.full_name as string | null) ?? null,
+          expires_at: (row.expires_at as string | null) ?? null,
+          membership_status: row.membership_status as MembershipStatus,
+          activation_code: (row.activation_code as string | null) ?? null,
+          whatsapp_phone: (row.whatsapp_phone as string | null) ?? null,
+          whatsapp_bound_at: (row.whatsapp_bound_at as string | null) ?? null,
+          admin_notes: (row.admin_notes as string | null) ?? null,
+          ghl_contact_id: (row.ghl_contact_id as string | null) ?? null,
+        });
+      }
+    }
+
+    const usedCodes = new Set<string>();
+    const { data: codeRows } = await supabase
+      .from("geny_users")
+      .select("activation_code")
+      .not("activation_code", "is", null);
+    for (const r of codeRows || []) {
+      if (r.activation_code) usedCodes.add(String(r.activation_code));
+    }
+
+    const pickUniqueMemoryCode = (): string => {
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const candidate = String(crypto.randomInt(100000, 999999));
+        if (!usedCodes.has(candidate)) {
+          usedCodes.add(candidate);
+          return candidate;
+        }
+      }
+      return String(crypto.randomInt(100000, 999999));
+    };
+
+    const nowIso = new Date().toISOString();
+    const upsertRows = parsedMembers.map((m) => {
+      const existing = existingByEmail.get(m.email);
+      const activationCode =
+        existing?.activation_code || pickUniqueMemoryCode();
+      const nextPhone = m.phone || existing?.whatsapp_phone || null;
+      const nextPhoneBoundAt = m.phone
+        ? nowIso
+        : existing?.whatsapp_bound_at || null;
+      const nextExpiresAt =
+        m.plan === "equipo"
+          ? null
+          : m.hasExplicitDate
+            ? m.expiresAtIso
+            : existing?.expires_at || m.expiresAtIso;
+
+      return {
+        email: m.email,
+        full_name: m.fullName || existing?.full_name || null,
+        whatsapp_phone: nextPhone,
+        whatsapp_bound_at: nextPhoneBoundAt,
+        plan_tier: m.plan,
+        membership_status: "active" as MembershipStatus,
+        billing_source: "csv",
+        activation_code: activationCode,
+        expires_at: nextExpiresAt,
+        admin_notes: m.notes || existing?.admin_notes || null,
+        updated_at: nowIso,
+      };
+    });
+
+    let imported = 0;
+    for (let i = 0; i < upsertRows.length; i += 100) {
+      const batch = upsertRows.slice(i, i + 100);
+      const { data: upsertedBatch, error } = await supabase
+        .from("geny_users")
+        .upsert(batch, { onConflict: "email" })
+        .select("id, email, full_name, activation_code, ghl_contact_id");
+
+      if (error) {
+        return NextResponse.json({ error: error.message }, { status: 400 });
+      }
+      imported += (upsertedBatch || []).length;
+
+      if (body.sendWelcomeEmails && upsertedBatch) {
+        for (const saved of upsertedBatch) {
+          const prev = existingByEmail.get(String(saved.email).toLowerCase());
+          if (!prev || prev.membership_status !== "active") {
+            const emailRes = await sendMemberWelcomeEmail({
+              to: saved.email as string,
+              fullName: (saved.full_name as string | null) ?? null,
+            });
+            await appendGhlContactNote({
+              ghlContactId: (saved.ghl_contact_id as string | null) ?? null,
+              email: saved.email as string,
+              userId: saved.id as string,
+              noteBody: buildGhlWelcomeNote({
+                email: saved.email as string,
+                delivered: emailRes.delivered,
+                activationCode: (saved.activation_code as string | null) ?? null,
+                resendId: emailRes.resendId,
+              }),
+            });
+          }
+        }
+      }
+    }
+
+    return NextResponse.json({
+      ok: true,
+      imported,
+      skippedInvalid,
+      duplicatesMerged,
+    });
   }
 
   if (!body.email || !body.email.includes("@")) {

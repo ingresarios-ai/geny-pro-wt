@@ -307,7 +307,10 @@ export default function AdminDashboardClient() {
 
   // Estado CSV
   const [csvText, setCsvText] = useState("");
+  const [csvFileName, setCsvFileName] = useState<string | null>(null);
+  const [csvSendWelcomeEmails, setCsvSendWelcomeEmails] = useState(false);
   const [importingCsv, setImportingCsv] = useState(false);
+  const csvFileInputRef = useRef<HTMLInputElement>(null);
 
   // Usuario seleccionado para gestionar ficha + historial de dispositivos
   const [selectedUser, setSelectedUser] = useState<GenyUser | null>(null);
@@ -766,6 +769,83 @@ export default function AdminDashboardClient() {
     }
   }
 
+  const csvPreviewStats = useMemo(() => {
+    const lines = csvText
+      .replace(/^\uFEFF/, "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    let validRows = 0;
+    let invalidRows = 0;
+    lines.forEach((line, idx) => {
+      const delimiter = line.includes("\t")
+        ? "\t"
+        : (line.match(/;/g)?.length ?? 0) > (line.match(/,/g)?.length ?? 0)
+          ? ";"
+          : ",";
+      const firstCell = (line.split(delimiter)[0] || "")
+        .trim()
+        .replace(/^"(.*)"$/, "$1")
+        .trim()
+        .toLowerCase();
+
+      if (
+        idx === 0 &&
+        !firstCell.includes("@") &&
+        /^(email|e-mail|correo|mail|usuario|alumno)/i.test(firstCell)
+      ) {
+        return;
+      }
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(firstCell)) {
+        validRows++;
+      } else {
+        invalidRows++;
+      }
+    });
+
+    return { validRows, invalidRows };
+  }, [csvText]);
+
+  function handleDownloadCsvTemplate() {
+    const sampleRows = [
+      "email,nombre,telefono,plan,vencimiento,notas",
+      "carlos.ejemplo@gmail.com,Carlos Ruiz,+573001234567,reto,2027-01-31,Reto Trading",
+      "ana.ejemplo@hotmail.com,Ana Gomez,+525512345678,mensual,,Suscripcion mensual",
+      "pedro.capitan@gmail.com,Pedro Martinez,,capitan,2027-12-31,Grupo Capitanes",
+      "laura.vip@gmail.com,Laura Perez,,vip,2027-06-30,Beca VIP",
+    ];
+    const csvContent = "\uFEFF" + sampleRows.join("\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "plantilla-usuarios-geny-pro.csv";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleCsvFilePicked(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buffer = await file.arrayBuffer();
+      let decoded = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+      decoded = decoded.replace(/^\uFEFF/, "");
+      setCsvText(decoded);
+      setCsvFileName(file.name);
+    } catch {
+      const buffer = await file.arrayBuffer();
+      const decodedLatin = new TextDecoder("windows-1252").decode(buffer);
+      setCsvText(decodedLatin);
+      setCsvFileName(file.name);
+    } finally {
+      e.target.value = "";
+    }
+  }
+
   async function handleCsvImport(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (importingCsv || !csvText.trim()) return;
@@ -774,15 +854,32 @@ export default function AdminDashboardClient() {
       const res = await fetch("/api/admin/users", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: "csv", csvText }),
+        body: JSON.stringify({
+          mode: "csv",
+          csvText,
+          sendWelcomeEmails: csvSendWelcomeEmails,
+        }),
       });
-      const json = (await res.json()) as { imported?: number; error?: string };
+      const json = (await res.json()) as {
+        imported?: number;
+        skippedInvalid?: number;
+        duplicatesMerged?: number;
+        error?: string;
+      };
       if (!res.ok) {
         notify(json.error || "Error al importar CSV.");
       } else {
         setCsvText("");
+        setCsvFileName(null);
+        setCsvSendWelcomeEmails(false);
         csvDialogRef.current?.close();
-        notify(`Importados ${json.imported ?? 0} miembros activos.`);
+        const extraInfo =
+          (json.skippedInvalid ?? 0) > 0
+            ? ` (${json.skippedInvalid} fila(s) sin correo válido omitidas)`
+            : "";
+        notify(
+          `Importados ${json.imported ?? 0} miembros activos con código de activación asignado${extraInfo}.`
+        );
         await loadDashboard();
       }
     } finally {
@@ -5105,12 +5202,20 @@ export default function AdminDashboardClient() {
       <dialog
         ref={csvDialogRef}
         aria-labelledby={`${uid}-csv-dialog-title`}
-        className="glass-panel m-auto w-full max-w-xl rounded-3xl p-6 text-slate-100"
+        className="glass-panel m-auto w-full max-w-2xl rounded-3xl p-6 text-slate-100"
       >
         <div className="flex items-center justify-between border-b border-white/10 pb-4">
-          <h2 id={`${uid}-csv-dialog-title`} className="text-lg font-bold">
-            Importación Masiva CSV (Alumnos del Reto / Membresías)
-          </h2>
+          <div>
+            <h2 id={`${uid}-csv-dialog-title`} className="text-lg font-bold">
+              Importación Masiva de Usuarios por CSV
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Compatible con archivos CSV de Excel (coma{" "}
+              <code className="text-violet-300">,</code> o punto y coma{" "}
+              <code className="text-violet-300">;</code>) o pegando celdas
+              directo desde Google Sheets / Excel.
+            </p>
+          </div>
           <button
             type="button"
             aria-label="Cerrar ventana"
@@ -5121,43 +5226,158 @@ export default function AdminDashboardClient() {
           </button>
         </div>
 
-        <p className="mt-3 text-xs text-slate-400">
-          Formato por línea:{" "}
-          <code className="text-violet-300">
-            email,nombre,telefono_opcional,plan_opcional,yyyy-mm-dd
-          </code>
-        </p>
+        {/* Guía rápida de estructura de columnas */}
+        <div className="mt-4 rounded-2xl border border-white/10 bg-[#07090F] p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-bold uppercase tracking-wider text-violet-300">
+              Estructura de las 6 Columnas (en orden)
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadCsvTemplate}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Descargar plantilla CSV</span>
+              </button>
+
+              <input
+                ref={csvFileInputRef}
+                type="file"
+                accept=".csv,.txt,text/csv"
+                onChange={(e) => void handleCsvFilePicked(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => csvFileInputRef.current?.click()}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-200 transition-colors hover:bg-violet-500/25"
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Subir archivo .csv</span>
+              </button>
+            </div>
+          </div>
+
+          <p className="mt-2 font-mono text-[11px] text-slate-300">
+            email, nombre, telefono, plan, vencimiento, notas
+          </p>
+
+          <div className="mt-2.5 grid gap-1.5 text-[11px] text-slate-300 sm:grid-cols-2">
+            <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5">
+              <strong className="font-mono text-emerald-300">1. email *</strong>{" "}
+              <span className="text-slate-400">(Obligatorio)</span> — Correo de
+              compra del alumno. Si ya existe, actualiza sus datos sin duplicar.
+            </div>
+            <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5">
+              <strong className="font-mono text-white">2. nombre</strong>{" "}
+              <span className="text-slate-400">(Opcional)</span> — Nombre
+              completo (ej. <code className="text-slate-200">Carlos Ruiz</code>).
+            </div>
+            <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5">
+              <strong className="font-mono text-white">3. telefono</strong>{" "}
+              <span className="text-slate-400">(Opcional)</span> — WhatsApp con
+              código de país (ej.{" "}
+              <code className="text-slate-200">+573001234567</code>). Déjalo
+              vacío si aún no lo tienes.
+            </div>
+            <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5">
+              <strong className="font-mono text-white">4. plan</strong>{" "}
+              <span className="text-slate-400">(Opcional, por defecto reto)</span>{" "}
+              — Valores válidos:{" "}
+              <code className="text-violet-300">reto</code>,{" "}
+              <code className="text-violet-300">mensual</code>,{" "}
+              <code className="text-violet-300">anual</code>,{" "}
+              <code className="text-amber-300">capitan</code>,{" "}
+              <code className="text-violet-300">vip</code> o{" "}
+              <code className="text-emerald-300">equipo</code>.
+            </div>
+            <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5">
+              <strong className="font-mono text-white">5. vencimiento</strong>{" "}
+              <span className="text-slate-400">(Opcional)</span> — Fecha{" "}
+              <code className="text-slate-200">AAAA-MM-DD</code> o{" "}
+              <code className="text-slate-200">DD/MM/AAAA</code>. En{" "}
+              <code>mensual</code> calcula +1 mes automático, en{" "}
+              <code>anual/capitan</code> +1 año si va vacío, y en{" "}
+              <code>equipo</code> es permanente.
+            </div>
+            <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5">
+              <strong className="font-mono text-white">6. notas</strong>{" "}
+              <span className="text-slate-400">(Opcional)</span> — Etiqueta o
+              referencia interna (ej.{" "}
+              <code className="text-slate-200">Reto Enero</code>).
+            </div>
+          </div>
+        </div>
+
         <form
           method="POST"
           action="/api/admin/users"
           onSubmit={handleCsvImport}
-          className="mt-4 space-y-4"
+          className="mt-4 space-y-3.5"
         >
           <div>
-            <label
-              htmlFor={`${uid}-csv-area`}
-              className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-300"
-            >
-              Pega aquí las filas CSV
-            </label>
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor={`${uid}-csv-area`}
+                className="block text-xs font-semibold uppercase tracking-wider text-slate-300"
+              >
+                {csvFileName
+                  ? `Archivo cargado: ${csvFileName}`
+                  : "Contenido CSV (sube un archivo arriba o pega tus filas aquí)"}
+              </label>
+
+              {csvText.trim() && (
+                <span className="font-mono text-[11px]">
+                  <strong className="text-emerald-300">
+                    {csvPreviewStats.validRows} alumno(s) válido(s)
+                  </strong>
+                  {csvPreviewStats.invalidRows > 0 && (
+                    <span className="ml-2 text-amber-300">
+                      · {csvPreviewStats.invalidRows} fila(s) sin email válido
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
             <textarea
               id={`${uid}-csv-area`}
-              rows={8}
+              rows={7}
               required
-              autoFocus
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
               placeholder={
-                "carlos@gmail.com,Carlos Ruiz,+573001234567,reto,2026-12-31\nana@hotmail.com,Ana Gómez,,mensual,"
+                "email,nombre,telefono,plan,vencimiento,notas\ncarlos@gmail.com,Carlos Ruiz,+573001234567,reto,2027-01-31,Reto Trading\nana@hotmail.com,Ana Gómez,,mensual,,\npedro@gmail.com,Pedro Martínez,,capitan,2027-12-31,Capitanes"
               }
               value={csvText}
-              onChange={(e) => setCsvText(e.target.value)}
+              onChange={(e) => {
+                setCsvText(e.target.value);
+                if (!e.target.value.trim()) setCsvFileName(null);
+              }}
               className="w-full rounded-2xl border border-white/10 bg-[#07090F] p-3.5 font-mono text-xs text-white"
             />
           </div>
 
-          <div className="flex justify-end gap-3">
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={csvSendWelcomeEmails}
+              onChange={(e) => setCsvSendWelcomeEmails(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-white/20 accent-violet-500"
+            />
+            <span>
+              <strong className="text-white">
+                Enviar correo automático de bienvenida
+              </strong>{" "}
+              a los alumnos nuevos de esta lista (desmárcalo si solo estás
+              migrando o actualizando una base existente sin notificarles por
+              correo).
+            </span>
+          </label>
+
+          <div className="flex justify-end gap-3 pt-1">
             <button
               type="button"
               onClick={() => csvDialogRef.current?.close()}
@@ -5167,10 +5387,14 @@ export default function AdminDashboardClient() {
             </button>
             <button
               type="submit"
-              disabled={importingCsv}
+              disabled={importingCsv || csvPreviewStats.validRows === 0}
               className="min-h-11 cursor-pointer rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 px-5 py-2 text-xs font-semibold text-white hover:from-violet-500 hover:to-indigo-500 disabled:opacity-60"
             >
-              {importingCsv ? "Importando..." : "Importar Lista"}
+              {importingCsv
+                ? "Importando..."
+                : csvPreviewStats.validRows > 0
+                  ? `Importar ${csvPreviewStats.validRows} Miembro(s)`
+                  : "Importar Lista"}
             </button>
           </div>
         </form>
